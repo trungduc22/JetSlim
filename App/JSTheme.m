@@ -75,6 +75,8 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
             sfName = selected ? @"slider.horizontal.3" : @"slider.horizontal.3";
         } else if ([name isEqualToString:@"jetsam"]) {
             sfName = selected ? @"gauge.high" : @"gauge";
+        } else if ([name isEqualToString:@"sys"]) {
+            sfName = selected ? @"gearshape.fill" : @"gearshape";
         }
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:(selected ? UIImageSymbolWeightSemibold : UIImageSymbolWeightRegular)];
         UIImage *sf = [UIImage systemImageNamed:sfName withConfiguration:cfg];
@@ -121,6 +123,22 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
                     [dot stroke];
                 }
             }
+        } else if ([name isEqualToString:@"sys"]) {
+            CGPoint center = CGPointMake(12.5, 12.5);
+            CGFloat innerR = 3.2;
+            CGFloat outerR = 6.8;
+            UIBezierPath *ring = [UIBezierPath bezierPathWithArcCenter:center radius:outerR startAngle:0 endAngle:(CGFloat)(M_PI * 2.0) clockwise:YES];
+            ring.lineWidth = selected ? 2.2 : lw;
+            [ring stroke];
+            UIBezierPath *core = [UIBezierPath bezierPathWithArcCenter:center radius:innerR startAngle:0 endAngle:(CGFloat)(M_PI * 2.0) clockwise:YES];
+            if (selected) [core fill]; else { core.lineWidth = lw; [core stroke]; }
+            CGContextSetLineWidth(c, 2.0);
+            for (int t = 0; t < 8; t++) {
+                CGFloat a = (CGFloat)(t * M_PI / 4.0);
+                CGContextMoveToPoint(c, center.x + cos(a) * (outerR - 0.3), center.y + sin(a) * (outerR - 0.3));
+                CGContextAddLineToPoint(c, center.x + cos(a) * (outerR + 2.6), center.y + sin(a) * (outerR + 2.6));
+            }
+            CGContextStrokePath(c);
         } else {
             UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(12.5, 14.5) radius:9.0 startAngle:(CGFloat)(M_PI * 0.85) endAngle:(CGFloat)(M_PI * 2.15) clockwise:YES];
             arc.lineWidth = selected ? 2.2 : lw;

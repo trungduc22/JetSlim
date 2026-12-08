@@ -3,6 +3,7 @@
 #import "JSRamViewController.h"
 #import "JSDaemonsViewController.h"
 #import "JSJetsamViewController.h"
+#import "JSSystemTweaksViewController.h"
 
 @implementation JSAppDelegate
 
@@ -23,6 +24,7 @@
     JSRamViewController *ramVC = [[JSRamViewController alloc] initWithNativeStyle];
     JSDaemonsViewController *daemonsVC = [[JSDaemonsViewController alloc] initWithNativeStyle];
     JSJetsamViewController *jetsamVC = [[JSJetsamViewController alloc] initWithNativeStyle];
+    JSSystemTweaksViewController *sysVC = [[JSSystemTweaksViewController alloc] initWithNativeStyle];
 
     UITabBarController *tabs = [UITabBarController new];
     [JSTheme styleTabBar:tabs.tabBar];
@@ -30,6 +32,7 @@
         [self wrapped:ramVC title:@"RAM" icon:@"ram" tag:0],
         [self wrapped:daemonsVC title:@"Daemons" icon:@"daemons" tag:1],
         [self wrapped:jetsamVC title:@"Jetsam" icon:@"jetsam" tag:2],
+        [self wrapped:sysVC title:@"Hệ thống" icon:@"sys" tag:3],
     ];
 
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];

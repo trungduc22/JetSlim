@@ -3,7 +3,7 @@ TARGET = iphone:clang:latest:12.0
 include $(THEOS)/makefiles/common.mk
 SUBPROJECTS = Helper
 APPLICATION_NAME = JetSlim
-JetSlim_FILES = App/main.m App/JSTheme.m App/JSHelperBridge.m App/JSRamViewController.m App/JSDaemonsViewController.m App/JSJetsamViewController.m App/JSAppDelegate.m
+JetSlim_FILES = App/main.m App/JSTheme.m App/JSHelperBridge.m App/JSRamViewController.m App/JSDaemonsViewController.m App/JSJetsamViewController.m App/JSSystemTweaksViewController.m App/JSAppDelegate.m
 JetSlim_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 JetSlim_CFLAGS = -Wall -Wextra -Werror -Werror=unguarded-availability-new
 JetSlim_OBJCFLAGS = -fobjc-arc -fblocks
