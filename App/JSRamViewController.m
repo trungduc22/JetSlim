@@ -265,7 +265,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == 0 ? @"Tác vụ nhanh" : @"Tiến trình tốn RAM nhất";
+    return section == 0 ? @"Tác vụ nhanh" : @"Tiến trình nổi bật (CPU / RAM)";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -294,14 +294,21 @@
     NSString *name = p[@"name"] ?: @"?";
     int pid = [p[@"pid"] intValue];
     double rss = [p[@"rssMB"] doubleValue];
+    double cpuPct = [p[@"cpuPct"] doubleValue];
     BOOL killable = [p[@"killable"] boolValue];
 
     cell.textLabel.text = [NSString stringWithFormat:@"%@ (%d)", name, pid];
     cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
-    cell.textLabel.textColor = [JSTheme textPrimary];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%.1f MB", rss];
-    cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightSemibold];
-    cell.detailTextLabel.textColor = (rss >= 80.0) ? [JSTheme accentAmber] : [JSTheme textSecondary];
+    cell.textLabel.textColor = (cpuPct >= 25.0) ? [JSTheme accentRed] : [JSTheme textPrimary];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"CPU %.0f%% · %.1f MB", cpuPct, rss];
+    cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    if (cpuPct >= 25.0) {
+        cell.detailTextLabel.textColor = [JSTheme accentRed];
+    } else if (cpuPct >= 10.0 || rss >= 80.0) {
+        cell.detailTextLabel.textColor = [JSTheme accentAmber];
+    } else {
+        cell.detailTextLabel.textColor = [JSTheme textSecondary];
+    }
     cell.selectionStyle = killable ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     return cell;
 }
@@ -318,10 +325,11 @@
     NSString *name = p[@"name"] ?: @"Process";
     int pid = [p[@"pid"] intValue];
     double rss = [p[@"rssMB"] doubleValue];
+    double cpuPct = [p[@"cpuPct"] doubleValue];
     BOOL killable = [p[@"killable"] boolValue];
 
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"%@ (PID %d)", name, pid]
-                                                                   message:[NSString stringWithFormat:@"Đang dùng %.1f MB RAM", rss]
+                                                                   message:[NSString stringWithFormat:@"CPU %.1f%% · %.1f MB RAM", cpuPct, rss]
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     [sheet addAction:[UIAlertAction actionWithTitle:@"Nới Jetsam lên 512 MB" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {

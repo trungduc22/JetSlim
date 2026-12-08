@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
 #import <mach/mach_host.h>
+#import <mach/mach_time.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <spawn.h>
@@ -47,77 +48,80 @@ typedef struct {
     const char *detail;
     BOOL safeAutoDisable;
     BOOL bypassAutoDisable;
+    BOOL heatRisk;
 } JSDaemonSpec;
 
 static const JSDaemonSpec kAllowedDaemons[] = {
     // Máy Bypass (Không SIM / Sóng / Nghe gọi / Nhắn tin) - Giữ nguyên Wi-Fi, Bluetooth, Audio, Cydia/Sileo
-    {"com.apple.CommCenter",                    "CommCenter (Sóng & SIM)",      "Máy Bypass (Không SIM)", "Quản lý baseband, SIM & mạng di động 3G/4G",            NO,  YES},
-    {"com.apple.CommCenterClassic",             "CommCenter Classic",           "Máy Bypass (Không SIM)", "Tiến trình sóng baseband đời cũ",                       NO,  YES},
-    {"com.apple.CommCenterRootHelper",          "CommCenter Root Helper",       "Máy Bypass (Không SIM)", "Tiến trình hỗ trợ sóng & baseband mức root",           NO,  YES},
-    {"com.apple.CommCenterMobileHelper",        "CommCenter Mobile Helper",     "Máy Bypass (Không SIM)", "Tiến trình hỗ trợ nhà mạng & SIM",                      NO,  YES},
-    {"com.apple.callservicesd",                 "CallServices (Nghe gọi)",      "Máy Bypass (Không SIM)", "Dịch vụ cuộc gọi thoại & CallKit",                      NO,  YES},
-    {"com.apple.imagent",                       "iMessage / SMS Agent",         "Máy Bypass (Không SIM)", "Nhắn tin SMS, MMS & iMessage nền",                      NO,  YES},
-    {"com.apple.imavagent",                     "FaceTime Audio/Video Agent",   "Máy Bypass (Không SIM)", "Tiến trình trung gian gọi FaceTime",                    NO,  YES},
-    {"com.apple.imtransferagent",               "iMessage File Transfer",       "Máy Bypass (Không SIM)", "Truyền tệp đính kèm cho Tin nhắn",                      NO,  YES},
-    {"com.apple.identityservicesd",             "Identity Services (IDS)",      "Máy Bypass (Không SIM)", "Đồng bộ phiên iMessage/FaceTime trên máy không SIM",    NO,  YES},
-    {"com.apple.avconferenced",                 "FaceTime / AV Conference",     "Máy Bypass (Không SIM)", "Dịch vụ gọi video/audio FaceTime",                      NO,  YES},
-    {"com.apple.vmd",                           "Voicemail Daemon",             "Máy Bypass (Không SIM)", "Hộp thư thoại nhà mạng",                                 NO,  YES},
-    {"com.apple.MobileInternetSharing",         "Personal Hotspot (4G)",        "Máy Bypass (Không SIM)", "Phát Wi-Fi từ mạng di động",                            NO,  YES},
-    {"com.apple.carkitd",                       "CarPlay / CarKit",             "Máy Bypass (Không SIM)", "Kết nối xe hơi CarPlay",                                NO,  YES},
-    {"com.apple.findmydeviced",                 "Find My iPhone",               "Máy Bypass (Không SIM)", "Dịch vụ Tìm iPhone nền",                                NO,  YES},
-    {"com.apple.icloud.fmfd",                   "Find My Friends",              "Máy Bypass (Không SIM)", "Chia sẻ vị trí Find My Friends",                        NO,  YES},
-    {"com.apple.familycircled",                 "Family Sharing",               "Máy Bypass (Không SIM)", "Đồng bộ Chia sẻ trong gia đình iCloud",                 NO,  YES},
-    {"com.apple.locationd",                     "Định vị GPS (Tùy chọn)",       "Máy Bypass (Không SIM)", "Tắt thủ công nếu không dùng Bản đồ (~15-20 MB RAM)",    NO,  NO},
+    {"com.apple.vmd",                           "Voicemail Daemon",             "Máy Bypass (Không SIM)", "Hộp thư thoại nhà mạng",                                 NO,  YES, NO},
+    {"com.apple.MobileInternetSharing",         "Personal Hotspot (4G)",        "Máy Bypass (Không SIM)", "Phát Wi-Fi từ mạng di động",                            NO,  YES, NO},
+    {"com.apple.carkitd",                       "CarPlay / CarKit",             "Máy Bypass (Không SIM)", "Kết nối xe hơi CarPlay",                                NO,  YES, NO},
+    {"com.apple.findmydeviced",                 "Find My iPhone",               "Máy Bypass (Không SIM)", "Dịch vụ Tìm iPhone nền",                                NO,  YES, NO},
+    {"com.apple.icloud.fmfd",                   "Find My Friends",              "Máy Bypass (Không SIM)", "Chia sẻ vị trí Find My Friends",                        NO,  YES, NO},
+    {"com.apple.familycircled",                 "Family Sharing",               "Máy Bypass (Không SIM)", "Đồng bộ Chia sẻ trong gia đình iCloud",                 NO,  YES, NO},
 
     // Cập nhật iOS & Theo dõi / Log (An toàn cho mọi máy)
-    {"com.apple.mobile.softwareupdated",        "OTA Software Update",   "Cập nhật iOS",     "Tải & kiểm tra cập nhật iOS tự động",   YES, NO},
-    {"com.apple.OTATaskingAgent",               "OTA Tasking Agent",     "Cập nhật iOS",     "Tác vụ nền kiểm tra firmware OTA",      YES, NO},
-    {"com.apple.softwareupdateservicesd",       "Software Update Svcs",  "Cập nhật iOS",     "Dịch vụ nền kiểm tra bản nâng cấp",     YES, NO},
-    {"com.apple.mobile.obliterated",            "Remote Wipe / Obliterate","Cập nhật iOS",   "Dịch vụ xóa máy từ xa khi reset",       YES, NO},
-    {"com.apple.analyticsd",                    "Apple Analytics",       "Theo dõi & Log",   "Thu thập thống kê phân tích nền",       YES, NO},
-    {"com.apple.osanalytics.osanalyticshelper", "OS Analytics Helper",   "Theo dõi & Log",   "Ghi nhật ký chẩn đoán hệ thống",       YES, NO},
-    {"com.apple.awdd",                          "Wireless Diagnostics",  "Theo dõi & Log",   "Ghi nhật ký lỗi Wi-Fi/mạng nền",        YES, NO},
-    {"com.apple.rtcreportingd",                 "RTC Reporting",         "Theo dõi & Log",   "Gửi thống kê chất lượng media/call",    YES, NO},
-    {"com.apple.parsec-fbf",                    "Parsec Feedback",       "Theo dõi & Log",   "Gửi thống kê tìm kiếm Spotlight/Siri",  YES, NO},
-    {"com.apple.ap.adprivacyd",                 "Ad Privacy Daemon",     "Theo dõi & Log",   "Theo dõi quảng cáo App Store nền",      YES, NO},
-    {"com.apple.adid",                          "Advertising ID Daemon", "Theo dõi & Log",   "Cấp ID quảng cáo Apple nền",            YES, NO},
-    {"com.apple.ReportCrash",                   "ReportCrash",           "Theo dõi & Log",   "Tạo file báo cáo khi app lỗi",          YES, NO},
-    {"com.apple.CrashReporterSupportHelper",    "Crash Support Helper",  "Theo dõi & Log",   "Hỗ trợ thu thập file crash",            YES, NO},
-    {"com.apple.CrashHousekeeping",             "Crash Housekeeping",    "Theo dõi & Log",   "Dọn dẹp báo cáo crash nền",             YES, NO},
-    {"com.apple.logd_reporter",                 "Logd Reporter",         "Theo dõi & Log",   "Tổng hợp & đẩy nhật ký hệ thống",       YES, NO},
-    {"com.apple.spindump",                      "Spindump",              "Theo dõi & Log",   "Ghi dump khi tiến trình phản hồi chậm", YES, NO},
-    {"com.apple.PerfPowerServices",             "PerfPower Services",    "Theo dõi & Log",   "Đo hiệu năng & nhật ký pin nền",        YES, NO},
-    {"com.apple.powerlogd",                     "Powerlog Daemon",       "Theo dõi & Log",   "Ghi dữ liệu tiêu thụ pin",              YES, NO},
-    {"com.apple.symptomsd",                     "Symptoms Daemon",       "Theo dõi & Log",   "Giám sát trạng thái mạng nền",          YES, NO},
+    {"com.apple.mobile.softwareupdated",        "OTA Software Update",   "Cập nhật iOS",     "Tải & kiểm tra cập nhật iOS tự động",   YES, NO,  NO},
+    {"com.apple.OTATaskingAgent",               "OTA Tasking Agent",     "Cập nhật iOS",     "Tác vụ nền kiểm tra firmware OTA",      YES, NO,  NO},
+    {"com.apple.softwareupdateservicesd",       "Software Update Svcs",  "Cập nhật iOS",     "Dịch vụ nền kiểm tra bản nâng cấp",     YES, NO,  NO},
+    {"com.apple.mobile.obliterated",            "Remote Wipe / Obliterate","Cập nhật iOS",   "Dịch vụ xóa máy từ xa khi reset",       YES, NO,  NO},
+    {"com.apple.analyticsd",                    "Apple Analytics",       "Theo dõi & Log",   "Thu thập thống kê phân tích nền",       YES, NO,  NO},
+    {"com.apple.osanalytics.osanalyticshelper", "OS Analytics Helper",   "Theo dõi & Log",   "Ghi nhật ký chẩn đoán hệ thống",       YES, NO,  NO},
+    {"com.apple.rtcreportingd",                 "RTC Reporting",         "Theo dõi & Log",   "Gửi thống kê chất lượng media/call",    YES, NO,  NO},
+    {"com.apple.parsec-fbf",                    "Parsec Feedback",       "Theo dõi & Log",   "Gửi thống kê tìm kiếm Spotlight/Siri",  YES, NO,  NO},
+    {"com.apple.ap.adprivacyd",                 "Ad Privacy Daemon",     "Theo dõi & Log",   "Theo dõi quảng cáo App Store nền",      YES, NO,  NO},
+    {"com.apple.adid",                          "Advertising ID Daemon", "Theo dõi & Log",   "Cấp ID quảng cáo Apple nền",            YES, NO,  NO},
+    {"com.apple.ReportCrash",                   "ReportCrash",           "Theo dõi & Log",   "Tạo file báo cáo khi app lỗi",          YES, NO,  NO},
+    {"com.apple.CrashReporterSupportHelper",    "Crash Support Helper",  "Theo dõi & Log",   "Hỗ trợ thu thập file crash",            YES, NO,  NO},
+    {"com.apple.CrashHousekeeping",             "Crash Housekeeping",    "Theo dõi & Log",   "Dọn dẹp báo cáo crash nền",             YES, NO,  NO},
+    {"com.apple.logd_reporter",                 "Logd Reporter",         "Theo dõi & Log",   "Tổng hợp & đẩy nhật ký hệ thống",       YES, NO,  NO},
+    {"com.apple.spindump",                      "Spindump",              "Theo dõi & Log",   "Ghi dump khi tiến trình phản hồi chậm", YES, NO,  NO},
 
     // Siri, AI & Quét nền (Ăn nhiều RAM/CPU ngầm)
-    {"com.apple.suggestd",                      "Siri Suggestions AI",   "Siri, AI & iCloud nền", "Quét Mail/Tin nhắn để gợi ý (ngốn RAM/CPU)",   YES, NO},
-    {"com.apple.parsecd",                       "Spotlight Web / Parsec","Siri, AI & iCloud nền", "Gợi ý tìm kiếm web cho Spotlight/Safari",    YES, NO},
-    {"com.apple.photoanalysisd",                "Photo Analysis AI",     "Siri, AI & iCloud nền", "Quét khuôn mặt/vật thể trong Ảnh (rất nặng)", YES, NO},
-    {"com.apple.mediaanalysisd",                "Media Analysis AI",     "Siri, AI & iCloud nền", "Phân tích video trong thư viện Ảnh",         YES, NO},
-    {"com.apple.routined",                      "Significant Locations", "Siri, AI & iCloud nền", "Học vị trí thường đến & hành trình nền",     YES, NO},
-    {"com.apple.assistantd",                    "Siri Assistant",        "Siri, AI & iCloud nền", "Tắt trợ lý ảo Siri nếu không dùng",          NO,  NO},
-    {"com.apple.assistant_service",             "Siri Service Helper",   "Siri, AI & iCloud nền", "Tiến trình phụ của Siri",                    NO,  NO},
-    {"com.apple.cloudphotod",                   "iCloud Photos",         "Siri, AI & iCloud nền", "Đồng bộ Thư viện ảnh iCloud nền",            NO,  NO},
-    {"com.apple.cloudd",                        "iCloud CloudKit",       "Siri, AI & iCloud nền", "Đồng bộ dữ liệu ứng dụng lên iCloud",        NO,  NO},
-    {"com.apple.bird",                          "iCloud Drive",          "Siri, AI & iCloud nền", "Đồng bộ tệp iCloud Drive nền",               NO,  NO},
+    {"com.apple.suggestd",                      "Siri Suggestions AI",   "Siri, AI & iCloud nền", "Quét Mail/Tin nhắn để gợi ý (ngốn RAM/CPU)",   YES, NO,  NO},
+    {"com.apple.parsecd",                       "Spotlight Web / Parsec","Siri, AI & iCloud nền", "Gợi ý tìm kiếm web cho Spotlight/Safari",    YES, NO,  NO},
+    {"com.apple.photoanalysisd",                "Photo Analysis AI",     "Siri, AI & iCloud nền", "Quét khuôn mặt/vật thể trong Ảnh (rất nặng)", YES, NO,  NO},
+    {"com.apple.mediaanalysisd",                "Media Analysis AI",     "Siri, AI & iCloud nền", "Phân tích video trong thư viện Ảnh",         YES, NO,  NO},
+    {"com.apple.assistantd",                    "Siri Assistant",        "Siri, AI & iCloud nền", "Tắt trợ lý ảo Siri nếu không dùng",          NO,  NO,  NO},
+    {"com.apple.assistant_service",             "Siri Service Helper",   "Siri, AI & iCloud nền", "Tiến trình phụ của Siri",                    NO,  NO,  NO},
+    {"com.apple.cloudphotod",                   "iCloud Photos",         "Siri, AI & iCloud nền", "Đồng bộ Thư viện ảnh iCloud nền",            NO,  NO,  NO},
 
     // Dịch vụ phụ
-    {"com.apple.tipsd",                         "Tips Daemon",           "Dịch vụ phụ",      "Thông báo & gợi ý mẹo iOS",             YES, NO},
-    {"com.apple.duetexpertd",                   "Duet Suggestions",      "Dịch vụ phụ",      "Gợi ý Siri & dự đoán mở app",           YES, NO},
-    {"com.apple.gamed",                         "Game Center",           "Dịch vụ phụ",      "Dịch vụ Game Center nền",               NO,  YES},
-    {"com.apple.passd",                         "Wallet / Passbook",     "Dịch vụ phụ",      "Quản lý thẻ & Apple Pay nền",           NO,  NO},
-    {"com.apple.homed",                         "HomeKit Daemon",        "Dịch vụ phụ",      "Đồng bộ thiết bị nhà thông minh",       NO,  NO},
-    {"com.apple.healthd",                       "HealthKit Daemon",      "Dịch vụ phụ",      "Thu thập & đồng bộ dữ liệu Sức khỏe",   NO,  NO},
-    {"com.apple.GameController.gamecontrollerd","Game Controller",       "Dịch vụ phụ",      "Hỗ trợ tay cầm chơi game",              NO,  NO},
-    {"com.apple.assistivetouchd",               "AssistiveTouch",        "Dịch vụ phụ",      "Nút Home ảo AssistiveTouch",            NO,  NO},
-    {"com.apple.voiced",                        "Voice Control",         "Dịch vụ phụ",      "Điều khiển bằng giọng nói cũ",          NO,  NO},
-    {"com.apple.printd",                        "AirPrint Daemon",       "Dịch vụ phụ",      "Tiến trình hàng đợi in AirPrint",       NO,  YES},
-    {"com.apple.PrintUITool",                   "AirPrint UI Service",   "Dịch vụ phụ",      "Giao diện tìm máy in AirPrint",         NO,  NO},
-    {"com.apple.AirPlayXPCHelper",              "AirPlay XPC Helper",    "Dịch vụ phụ",      "Chiếu màn hình/âm thanh AirPlay",       NO,  NO},
-    {"com.apple.airplayd",                      "AirPlay Daemon",        "Dịch vụ phụ",      "Dịch vụ AirPlay nền",                   NO,  NO},
-    {"com.apple.itunescloudd",                  "iTunes Cloud",          "Dịch vụ phụ",      "Đồng bộ thư viện iTunes / Apple Music", NO,  NO},
-    {"com.apple.ScreenTimeAgent",               "Screen Time",           "Dịch vụ phụ",      "Thống kê Thời gian sử dụng",            NO,  NO},
+    {"com.apple.tipsd",                         "Tips Daemon",           "Dịch vụ phụ",      "Thông báo & gợi ý mẹo iOS",             YES, NO,  NO},
+    {"com.apple.duetexpertd",                   "Duet Suggestions",      "Dịch vụ phụ",      "Gợi ý Siri & dự đoán mở app",           YES, NO,  NO},
+    {"com.apple.gamed",                         "Game Center",           "Dịch vụ phụ",      "Dịch vụ Game Center nền",               NO,  YES, NO},
+    {"com.apple.passd",                         "Wallet / Passbook",     "Dịch vụ phụ",      "Quản lý thẻ & Apple Pay nền",           NO,  NO,  NO},
+    {"com.apple.homed",                         "HomeKit Daemon",        "Dịch vụ phụ",      "Đồng bộ thiết bị nhà thông minh",       NO,  NO,  NO},
+    {"com.apple.healthd",                       "HealthKit Daemon",      "Dịch vụ phụ",      "Thu thập & đồng bộ dữ liệu Sức khỏe",   NO,  NO,  NO},
+    {"com.apple.GameController.gamecontrollerd","Game Controller",       "Dịch vụ phụ",      "Hỗ trợ tay cầm chơi game",              NO,  NO,  NO},
+    {"com.apple.assistivetouchd",               "AssistiveTouch",        "Dịch vụ phụ",      "Nút Home ảo AssistiveTouch",            NO,  NO,  NO},
+    {"com.apple.voiced",                        "Voice Control",         "Dịch vụ phụ",      "Điều khiển bằng giọng nói cũ",          NO,  NO,  NO},
+    {"com.apple.printd",                        "AirPrint Daemon",       "Dịch vụ phụ",      "Tiến trình hàng đợi in AirPrint",       NO,  YES, NO},
+    {"com.apple.PrintUITool",                   "AirPrint UI Service",   "Dịch vụ phụ",      "Giao diện tìm máy in AirPrint",         NO,  NO,  NO},
+    {"com.apple.AirPlayXPCHelper",              "AirPlay XPC Helper",    "Dịch vụ phụ",      "Chiếu màn hình/âm thanh AirPlay",       NO,  NO,  NO},
+    {"com.apple.airplayd",                      "AirPlay Daemon",        "Dịch vụ phụ",      "Dịch vụ AirPlay nền",                   NO,  NO,  NO},
+    {"com.apple.itunescloudd",                  "iTunes Cloud",          "Dịch vụ phụ",      "Đồng bộ thư viện iTunes / Apple Music", NO,  NO,  NO},
+    {"com.apple.ScreenTimeAgent",               "Screen Time",           "Dịch vụ phụ",      "Thống kê Thời gian sử dụng",            NO,  NO,  NO},
+
+    // Cảnh báo xung đột XPC (Tắt đi dễ làm SpringBoard/wifid/launchd retry vòng lặp gây NÓNG MÁY & hao pin)
+    {"com.apple.CommCenter",                    "CommCenter (Sóng & SIM)",    "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Tắt dễ làm SpringBoard/Wi-Fi/locationd treo hoặc retry XPC gây nóng máy", NO, NO, YES},
+    {"com.apple.CommCenterClassic",             "CommCenter Classic",         "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Dịch vụ lõi sóng baseband, tắt dễ gây vòng lặp XPC",                     NO, NO, YES},
+    {"com.apple.CommCenterRootHelper",          "CommCenter Root Helper",     "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Hỗ trợ CommCenter, tắt dễ gây retry gây nóng CPU",                       NO, NO, YES},
+    {"com.apple.CommCenterMobileHelper",        "CommCenter Mobile Helper",   "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Hỗ trợ CommCenter, tắt dễ gây retry XPC",                                NO, NO, YES},
+    {"com.apple.callservicesd",                 "CallServices (Nghe gọi)",    "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "SpringBoard thường xuyên gọi XPC; tắt dễ gây treo/nóng máy",             NO, NO, YES},
+    {"com.apple.imagent",                       "iMessage / SMS Agent",       "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Tin nhắn/FaceTime ping XPC liên tục nếu bị tắt",                         NO, NO, YES},
+    {"com.apple.imavagent",                     "FaceTime Audio/Video Agent", "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Dịch vụ liên kết chặt với imagent/IDS, dễ gây XPC loop",                NO, NO, YES},
+    {"com.apple.imtransferagent",               "iMessage File Transfer",     "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Phụ thuộc imagent/IDS, không khuyến khích tắt",                        NO, NO, YES},
+    {"com.apple.identityservicesd",             "Identity Services (IDS)",    "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "iCloud/FaceTime/iMessage ping liên tục; tắt là nguyên nhân chính gây nóng", NO, NO, YES},
+    {"com.apple.avconferenced",                 "FaceTime / AV Conference",   "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "mediaserverd liên hệ XPC thường xuyên, nên giữ bật",                     NO, NO, YES},
+    {"com.apple.PerfPowerServices",             "PerfPower Services",         "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Kernel/iOS gọi XPC đo hiệu năng; tắt dễ làm watchdogd/log xoay vòng",    NO, NO, YES},
+    {"com.apple.powerlogd",                     "Powerlog Daemon",            "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "SpringBoard/backboardd gửi log pin liên tục; tắt dễ gây nóng máy",       NO, NO, YES},
+    {"com.apple.symptomsd",                     "Symptoms Daemon",            "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "wifid/mDNSResponder ping XPC liên tục; tắt cực dễ gây kẹt CPU & nóng",   NO, NO, YES},
+    {"com.apple.awdd",                          "Wireless Diagnostics",       "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "wifid liên kết XPC chặt; tắt đôi khi làm wifid retry liên tục",          NO, NO, YES},
+    {"com.apple.cloudd",                        "iCloud CloudKit",            "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "App hệ thống retry đồng bộ CloudKit liên tục nếu bị tắt",                NO, NO, YES},
+    {"com.apple.bird",                          "iCloud Drive",               "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Files/Settings liên tục ping XPC; tắt dễ làm CPU tăng cao",              NO, NO, YES},
+    {"com.apple.locationd",                     "Định vị GPS",                "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "SpringBoard/app hệ thống gọi XPC định vị liên tục, tắt dễ làm nóng máy", NO, NO, YES},
+    {"com.apple.routined",                      "Significant Locations",      "⚠️ Cảnh báo xung đột (Nên giữ BẬT)", "Dịch vụ phụ thuộc locationd, tắt dễ gây lỗi XPC retry",                  NO, NO, YES},
 };
 
 static const size_t kAllowedDaemonCount = sizeof(kAllowedDaemons) / sizeof(kAllowedDaemons[0]);
@@ -195,8 +199,40 @@ static NSDictionary *ReadMemoryStats(void) {
     };
 }
 
-static NSDictionary *RunningProcessesByNameOrPid(void) {
+static NSDictionary *RunningProcessesWithCpu(BOOL measureCpu) {
+    js_proc_pidinfo_fn pidinfoFn = (js_proc_pidinfo_fn)dlsym(RTLD_DEFAULT, "proc_pidinfo");
+    js_proc_pidpath_fn pidpathFn = (js_proc_pidpath_fn)dlsym(RTLD_DEFAULT, "proc_pidpath");
+
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+    NSMutableDictionary<NSNumber *, NSNumber *> *sample1 = nil;
+    mach_timebase_info_data_t tb = {0, 0};
+
+    if (measureCpu && pidinfoFn) {
+        mach_timebase_info(&tb);
+        size_t s1Size = 0;
+        if (sysctl(mib, 4, NULL, &s1Size, NULL, 0) == 0 && s1Size > 0) {
+            s1Size += s1Size / 8 + sizeof(struct kinfo_proc) * 8;
+            struct kinfo_proc *p1 = (struct kinfo_proc *)malloc(s1Size);
+            if (p1) {
+                if (sysctl(mib, 4, p1, &s1Size, NULL, 0) == 0) {
+                    size_t c1 = s1Size / sizeof(struct kinfo_proc);
+                    sample1 = [NSMutableDictionary dictionaryWithCapacity:c1];
+                    for (size_t i = 0; i < c1; i++) {
+                        pid_t pid = p1[i].kp_proc.p_pid;
+                        if (pid <= 1) continue;
+                        struct js_proc_taskinfo ti;
+                        memset(&ti, 0, sizeof(ti));
+                        if (pidinfoFn(pid, JS_PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) == sizeof(ti)) {
+                            sample1[@(pid)] = @(ti.pti_total_user + ti.pti_total_system);
+                        }
+                    }
+                }
+                free(p1);
+            }
+        }
+        usleep(250000);
+    }
+
     size_t bufSize = 0;
     if (sysctl(mib, 4, NULL, &bufSize, NULL, 0) != 0 || bufSize == 0) {
         return @{};
@@ -209,12 +245,10 @@ static NSDictionary *RunningProcessesByNameOrPid(void) {
         return @{};
     }
 
-    js_proc_pidinfo_fn pidinfoFn = (js_proc_pidinfo_fn)dlsym(RTLD_DEFAULT, "proc_pidinfo");
-    js_proc_pidpath_fn pidpathFn = (js_proc_pidpath_fn)dlsym(RTLD_DEFAULT, "proc_pidpath");
-
     size_t count = bufSize / sizeof(struct kinfo_proc);
     NSMutableArray *list = [NSMutableArray arrayWithCapacity:count];
     NSMutableSet *names = [NSMutableSet setWithCapacity:count];
+    BOOL anyHighCpu = NO;
 
     for (size_t i = 0; i < count; i++) {
         pid_t pid = procs[i].kp_proc.p_pid;
@@ -229,14 +263,28 @@ static NSDictionary *RunningProcessesByNameOrPid(void) {
             }
         }
         double rssMB = 0.0;
+        double cpuPct = 0.0;
         if (pidinfoFn) {
             struct js_proc_taskinfo ti;
             memset(&ti, 0, sizeof(ti));
             int ret = pidinfoFn(pid, JS_PROC_PIDTASKINFO, 0, &ti, sizeof(ti));
             if (ret == sizeof(ti)) {
                 rssMB = (double)ti.pti_resident_size / (1024.0 * 1024.0);
+                if (sample1 && tb.denom > 0) {
+                    NSNumber *prevObj = sample1[@(pid)];
+                    if (prevObj) {
+                        uint64_t totalTicks = ti.pti_total_user + ti.pti_total_system;
+                        uint64_t prevTicks = [prevObj unsignedLongLongValue];
+                        if (totalTicks > prevTicks) {
+                            double deltaNs = ((double)(totalTicks - prevTicks) * (double)tb.numer) / (double)tb.denom;
+                            cpuPct = (deltaNs / 250000000.0) * 100.0;
+                        }
+                    }
+                }
             }
         }
+        double roundedCpu = round(cpuPct * 10.0) / 10.0;
+        if (roundedCpu >= 15.0) anyHighCpu = YES;
         BOOL critical = [@[@"kernel_task", @"launchd", @"SpringBoard", @"backboardd", @"mediaserverd",
                              @"wifid", @"configd", @"mDNSResponder", @"JetSlim", @"jetslim_helper"] containsObject:name];
         BOOL isUserApp = [path hasPrefix:@"/var/containers/Bundle/Application/"] ||
@@ -247,6 +295,7 @@ static NSDictionary *RunningProcessesByNameOrPid(void) {
             @"name": name,
             @"path": path,
             @"rssMB": @(round(rssMB * 10.0) / 10.0),
+            @"cpuPct": @(roundedCpu),
             @"killable": @(!critical),
             @"isUserApp": @(isUserApp)
         }];
@@ -254,9 +303,17 @@ static NSDictionary *RunningProcessesByNameOrPid(void) {
     free(procs);
 
     [list sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        if (anyHighCpu) {
+            NSComparisonResult cpuCmp = [b[@"cpuPct"] compare:a[@"cpuPct"]];
+            if (cpuCmp != NSOrderedSame) return cpuCmp;
+        }
         return [b[@"rssMB"] compare:a[@"rssMB"]];
     }];
     return @{@"list": list, @"names": names};
+}
+
+static NSDictionary *RunningProcessesByNameOrPid(void) {
+    return RunningProcessesWithCpu(NO);
 }
 
 static NSString *DaemonActivePathForId(NSString *identifier) {
@@ -780,6 +837,7 @@ static NSDictionary *BuildStatusPayload(void) {
             @"detail": [NSString stringWithUTF8String:s->detail],
             @"safeAutoDisable": @(s->safeAutoDisable),
             @"bypassAutoDisable": @(s->bypassAutoDisable),
+            @"heatRisk": @(s->heatRisk),
             @"enabled": @(activePath != nil),
             @"running": @(running)
         }];
@@ -826,7 +884,7 @@ int main(int argc, const char *argv[]) {
             PrintJSONAndExit(BuildStatusPayload(), 0);
         }
         else if ([cmd isEqualToString:@"procs"]) {
-            NSDictionary *procData = RunningProcessesByNameOrPid();
+            NSDictionary *procData = RunningProcessesWithCpu(YES);
             NSArray *all = procData[@"list"] ?: @[];
             NSArray *top = all.count > 40 ? [all subarrayWithRange:NSMakeRange(0, 40)] : all;
             PrintJSONAndExit(@{@"ok": @YES, @"processes": top, @"memory": ReadMemoryStats()}, 0);
@@ -853,12 +911,18 @@ int main(int argc, const char *argv[]) {
             BOOL restoreAll = [mode isEqualToString:@"restore"];
             BOOL bypassMode = [mode isEqualToString:@"bypass"];
             NSUInteger changed = 0;
+            NSUInteger restoredHeatRisk = 0;
             for (size_t i = 0; i < kAllowedDaemonCount; i++) {
                 const JSDaemonSpec *spec = &kAllowedDaemons[i];
                 NSString *ident = [NSString stringWithUTF8String:spec->identifier];
                 if (restoreAll) {
                     if (DaemonDisabledPathForId(ident) && SetDaemonEnabled(spec, YES, NULL)) {
                         changed++;
+                    }
+                } else if (spec->heatRisk) {
+                    if (DaemonDisabledPathForId(ident) && SetDaemonEnabled(spec, YES, NULL)) {
+                        changed++;
+                        restoredHeatRisk++;
                     }
                 } else if (spec->safeAutoDisable || (bypassMode && spec->bypassAutoDisable)) {
                     if (DaemonActivePathForId(ident) && SetDaemonEnabled(spec, NO, NULL)) {
@@ -869,6 +933,7 @@ int main(int argc, const char *argv[]) {
             NSMutableDictionary *res = [BuildStatusPayload() mutableCopy];
             res[@"mode"] = mode;
             res[@"changed"] = @(changed);
+            res[@"restoredHeatRisk"] = @(restoredHeatRisk);
             PrintJSONAndExit(res, 0);
         }
         else if ([cmd isEqualToString:@"purge"]) {
