@@ -1,0 +1,9 @@
+Package: com.lopitan.jetslim
+Name: JetSlim
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Native iOS 12+ RAM cleaner, curated LaunchDaemon manager, and Jetsam optimizer.
+Maintainer: Lopitan
+Author: Lopitan
+Section: Utilities
+Depends: firmware (>= 12.0)

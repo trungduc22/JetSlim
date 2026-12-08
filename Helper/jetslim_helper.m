@@ -1,0 +1,783 @@
+#import <Foundation/Foundation.h>
+#import <mach/mach.h>
+#import <mach/mach_host.h>
+#import <sys/sysctl.h>
+#import <sys/stat.h>
+#import <spawn.h>
+#import <signal.h>
+#import <dlfcn.h>
+#import <unistd.h>
+#import <dirent.h>
+
+extern char **environ;
+
+#define JS_MEMCTRL_SET_HWM        5
+#define JS_MEMCTRL_SET_TASK_LIMIT 6
+#define JS_PROC_PIDTASKINFO       4
+
+typedef int (*js_memctrl_fn)(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+typedef int (*js_proc_pidinfo_fn)(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
+typedef int (*js_proc_pidpath_fn)(int pid, void *buffer, uint32_t buffersize);
+
+struct js_proc_taskinfo {
+    uint64_t pti_virtual_size;
+    uint64_t pti_resident_size;
+    uint64_t pti_total_user;
+    uint64_t pti_total_system;
+    uint64_t pti_threads_user;
+    uint64_t pti_threads_system;
+    int32_t  pti_policy;
+    int32_t  pti_faults;
+    int32_t  pti_pageins;
+    int32_t  pti_cow_faults;
+    int32_t  pti_messages_sent;
+    int32_t  pti_messages_received;
+    int32_t  pti_syscalls_mach;
+    int32_t  pti_syscalls_unix;
+    int32_t  pti_csw;
+    int32_t  pti_threadnum;
+    int32_t  pti_numrunning;
+    int32_t  pti_priority;
+};
+
+typedef struct {
+    const char *identifier;
+    const char *title;
+    const char *category;
+    const char *detail;
+    BOOL safeAutoDisable;
+} JSDaemonSpec;
+
+static const JSDaemonSpec kAllowedDaemons[] = {
+    {"com.apple.mobile.softwareupdated",        "OTA Software Update",   "Cập nhật iOS",     "Tải & kiểm tra cập nhật iOS tự động", YES},
+    {"com.apple.OTATaskingAgent",               "OTA Tasking Agent",     "Cập nhật iOS",     "Tác vụ nền kiểm tra firmware OTA",    YES},
+    {"com.apple.analyticsd",                    "Apple Analytics",       "Theo dõi & Log",   "Thu thập thống kê phân tích nền",     YES},
+    {"com.apple.osanalytics.osanalyticshelper", "OS Analytics Helper",   "Theo dõi & Log",   "Ghi nhật ký chẩn đoán hệ thống",     YES},
+    {"com.apple.ReportCrash",                   "ReportCrash",           "Theo dõi & Log",   "Tạo file báo cáo khi app lỗi",        YES},
+    {"com.apple.CrashHousekeeping",             "Crash Housekeeping",    "Theo dõi & Log",   "Dọn dẹp báo cáo crash nền",           YES},
+    {"com.apple.spindump",                      "Spindump",              "Theo dõi & Log",   "Ghi dump khi tiến trình phản hồi chậm", YES},
+    {"com.apple.PerfPowerServices",             "PerfPower Services",    "Theo dõi & Log",   "Đo hiệu năng & nhật ký pin nền",      YES},
+    {"com.apple.powerlogd",                     "Powerlog Daemon",       "Theo dõi & Log",   "Ghi dữ liệu tiêu thụ pin",            YES},
+    {"com.apple.symptomsd",                     "Symptoms Daemon",       "Theo dõi & Log",   "Giám sát trạng thái mạng nền",        YES},
+    {"com.apple.tipsd",                         "Tips Daemon",           "Dịch vụ phụ",      "Thông báo & gợi ý mẹo iOS",           YES},
+    {"com.apple.duetexpertd",                   "Duet Suggestions",      "Dịch vụ phụ",      "Gợi ý Siri & dự đoán mở app",         YES},
+    {"com.apple.passd",                         "Wallet / Passbook",     "Dịch vụ phụ",      "Quản lý thẻ & Apple Pay nền",         NO},
+    {"com.apple.homed",                         "HomeKit Daemon",        "Dịch vụ phụ",      "Đồng bộ thiết bị nhà thông minh",     NO},
+    {"com.apple.healthd",                       "HealthKit Daemon",      "Dịch vụ phụ",      "Thu thập & đồng bộ dữ liệu Sức khỏe", NO},
+    {"com.apple.GameController.gamecontrollerd","Game Controller",       "Dịch vụ phụ",      "Hỗ trợ tay cầm chơi game",            NO},
+    {"com.apple.assistivetouchd",               "AssistiveTouch",        "Dịch vụ phụ",      "Nút Home ảo AssistiveTouch",          NO},
+    {"com.apple.voiced",                        "Voice Control",         "Dịch vụ phụ",      "Điều khiển bằng giọng nói cũ",        NO},
+    {"com.apple.PrintUITool",                   "AirPrint Service",      "Dịch vụ phụ",      "Dịch vụ tìm máy in AirPrint",         NO},
+    {"com.apple.itunescloudd",                  "iTunes Cloud",          "Dịch vụ phụ",      "Đồng bộ thư viện iTunes / Apple Music", NO},
+    {"com.apple.ScreenTimeAgent",               "Screen Time",           "Dịch vụ phụ",      "Thống kê Thời gian sử dụng",          NO},
+};
+
+static const size_t kAllowedDaemonCount = sizeof(kAllowedDaemons) / sizeof(kAllowedDaemons[0]);
+static NSString *const kStatePath = @"/var/mobile/Library/Preferences/com.lopitan.jetslim.state.plist";
+
+static const JSDaemonSpec *FindAllowedDaemon(NSString *identifier) {
+    if (!identifier.length) return NULL;
+    const char *cstr = identifier.UTF8String;
+    for (size_t i = 0; i < kAllowedDaemonCount; i++) {
+        if (strcmp(kAllowedDaemons[i].identifier, cstr) == 0) {
+            return &kAllowedDaemons[i];
+        }
+    }
+    return NULL;
+}
+
+static void EnsureRootUid(void) {
+    if (geteuid() == 0) {
+        setuid(0);
+        setgid(0);
+    }
+}
+
+static NSString *DeviceModelString(void) {
+    char buf[128] = {0};
+    size_t sz = sizeof(buf) - 1;
+    if (sysctlbyname("hw.model", buf, &sz, NULL, 0) == 0 && buf[0]) {
+        return [NSString stringWithUTF8String:buf];
+    }
+    return @"Unknown";
+}
+
+static NSDictionary *ReadMemoryStats(void) {
+    uint64_t totalBytes = 0;
+    size_t size = sizeof(totalBytes);
+    sysctlbyname("hw.memsize", &totalBytes, &size, NULL, 0);
+
+    vm_size_t pageSize = 16384;
+    host_page_size(mach_host_self(), &pageSize);
+
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    kern_return_t kr = host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count);
+
+    double totalMB = totalBytes / (1024.0 * 1024.0);
+    if (kr != KERN_SUCCESS) {
+        return @{
+            @"totalMB": @(totalMB),
+            @"freeMB": @(0),
+            @"activeMB": @(0),
+            @"inactiveMB": @(0),
+            @"wiredMB": @(0),
+            @"compressedMB": @(0),
+            @"availableMB": @(0)
+        };
+    }
+
+    double toMB = (double)pageSize / (1024.0 * 1024.0);
+    double freeMB = (double)vm.free_count * toMB;
+    double activeMB = (double)vm.active_count * toMB;
+    double inactiveMB = (double)vm.inactive_count * toMB;
+    double wiredMB = (double)vm.wire_count * toMB;
+    double compMB = (double)vm.compressor_page_count * toMB;
+    double specMB = (double)vm.speculative_count * toMB;
+    double availMB = freeMB + inactiveMB + specMB;
+
+    return @{
+        @"totalMB": @(round(totalMB * 10.0) / 10.0),
+        @"freeMB": @(round(freeMB * 10.0) / 10.0),
+        @"activeMB": @(round(activeMB * 10.0) / 10.0),
+        @"inactiveMB": @(round(inactiveMB * 10.0) / 10.0),
+        @"wiredMB": @(round(wiredMB * 10.0) / 10.0),
+        @"compressedMB": @(round(compMB * 10.0) / 10.0),
+        @"availableMB": @(round(availMB * 10.0) / 10.0)
+    };
+}
+
+static NSDictionary *RunningProcessesByNameOrPid(void) {
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+    size_t bufSize = 0;
+    if (sysctl(mib, 4, NULL, &bufSize, NULL, 0) != 0 || bufSize == 0) {
+        return @{};
+    }
+    bufSize += bufSize / 8 + sizeof(struct kinfo_proc) * 8;
+    struct kinfo_proc *procs = (struct kinfo_proc *)malloc(bufSize);
+    if (!procs) return @{};
+    if (sysctl(mib, 4, procs, &bufSize, NULL, 0) != 0) {
+        free(procs);
+        return @{};
+    }
+
+    js_proc_pidinfo_fn pidinfoFn = (js_proc_pidinfo_fn)dlsym(RTLD_DEFAULT, "proc_pidinfo");
+    js_proc_pidpath_fn pidpathFn = (js_proc_pidpath_fn)dlsym(RTLD_DEFAULT, "proc_pidpath");
+
+    size_t count = bufSize / sizeof(struct kinfo_proc);
+    NSMutableArray *list = [NSMutableArray arrayWithCapacity:count];
+    NSMutableSet *names = [NSMutableSet setWithCapacity:count];
+
+    for (size_t i = 0; i < count; i++) {
+        pid_t pid = procs[i].kp_proc.p_pid;
+        if (pid <= 1) continue;
+        NSString *name = procs[i].kp_proc.p_comm[0] ? [NSString stringWithUTF8String:procs[i].kp_proc.p_comm] : @"unknown";
+        char pathBuf[1024] = {0};
+        NSString *path = @"";
+        if (pidpathFn && pidpathFn(pid, pathBuf, sizeof(pathBuf)) > 0) {
+            path = [NSString stringWithUTF8String:pathBuf];
+            if (path.lastPathComponent.length > 0) {
+                name = path.lastPathComponent;
+            }
+        }
+        double rssMB = 0.0;
+        if (pidinfoFn) {
+            struct js_proc_taskinfo ti;
+            memset(&ti, 0, sizeof(ti));
+            int ret = pidinfoFn(pid, JS_PROC_PIDTASKINFO, 0, &ti, sizeof(ti));
+            if (ret == sizeof(ti)) {
+                rssMB = (double)ti.pti_resident_size / (1024.0 * 1024.0);
+            }
+        }
+        BOOL critical = [@[@"kernel_task", @"launchd", @"SpringBoard", @"backboardd", @"mediaserverd",
+                             @"CommCenter", @"configd", @"mDNSResponder", @"JetSlim", @"jetslim_helper"] containsObject:name];
+        BOOL isUserApp = [path hasPrefix:@"/var/containers/Bundle/Application/"] ||
+                         ([path hasPrefix:@"/Applications/"] && ![name isEqualToString:@"JetSlim"]);
+        [names addObject:name];
+        [list addObject:@{
+            @"pid": @(pid),
+            @"name": name,
+            @"path": path,
+            @"rssMB": @(round(rssMB * 10.0) / 10.0),
+            @"killable": @(!critical),
+            @"isUserApp": @(isUserApp)
+        }];
+    }
+    free(procs);
+
+    [list sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"rssMB"] compare:a[@"rssMB"]];
+    }];
+    return @{@"list": list, @"names": names};
+}
+
+static NSString *DaemonActivePathForId(NSString *identifier) {
+    NSArray *dirs = @[@"/System/Library/LaunchDaemons", @"/Library/LaunchDaemons"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in dirs) {
+        NSString *p = [dir stringByAppendingPathComponent:[identifier stringByAppendingString:@".plist"]];
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+static NSString *DaemonDisabledPathForId(NSString *identifier) {
+    NSArray *dirs = @[@"/System/Library/LaunchDaemons", @"/Library/LaunchDaemons"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in dirs) {
+        NSString *p = [dir stringByAppendingPathComponent:[identifier stringByAppendingString:@".plist.jetslim.disabled"]];
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+static int RunTool(NSString *exe, NSArray<NSString *> *args) {
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:exe]) return -1;
+    NSMutableArray<NSString *> *argvList = [NSMutableArray arrayWithObject:exe];
+    [argvList addObjectsFromArray:args];
+    const char **argv = (const char **)calloc(argvList.count + 1, sizeof(char *));
+    for (NSUInteger i = 0; i < argvList.count; i++) {
+        argv[i] = argvList[i].UTF8String;
+    }
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, exe.UTF8String, NULL, NULL, (char * const *)argv, environ);
+    free(argv);
+    if (rc != 0 || pid <= 0) return -1;
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static NSString *LaunchctlPath(void) {
+    NSArray *candidates = @[@"/bin/launchctl", @"/usr/bin/launchctl", @"/sbin/launchctl"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *c in candidates) {
+        if ([fm isExecutableFileAtPath:c]) return c;
+    }
+    return @"/bin/launchctl";
+}
+
+static BOOL SetDaemonEnabled(const JSDaemonSpec *spec, BOOL enable, NSString **outErr) {
+    NSString *ident = [NSString stringWithUTF8String:spec->identifier];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *lctl = LaunchctlPath();
+
+    if (!enable) {
+        NSString *active = DaemonActivePathForId(ident);
+        if (!active) {
+            if (DaemonDisabledPathForId(ident)) return YES;
+            if (outErr) *outErr = [NSString stringWithFormat:@"Không tìm thấy %@", ident];
+            return NO;
+        }
+        RunTool(lctl, @[@"unload", @"-w", active]);
+        NSString *disabled = [active stringByAppendingString:@".jetslim.disabled"];
+        NSError *err = nil;
+        if ([fm fileExistsAtPath:disabled]) [fm removeItemAtPath:disabled error:nil];
+        if (![fm moveItemAtPath:active toPath:disabled error:&err]) {
+            if (outErr) *outErr = err.localizedDescription ?: @"Không thể đổi tên plist";
+            return NO;
+        }
+        return YES;
+    } else {
+        NSString *disabled = DaemonDisabledPathForId(ident);
+        NSString *active = DaemonActivePathForId(ident);
+        if (!disabled && active) {
+            RunTool(lctl, @[@"load", @"-w", active]);
+            return YES;
+        }
+        if (!disabled) {
+            if (outErr) *outErr = [NSString stringWithFormat:@"Không tìm thấy bản sao lưu của %@", ident];
+            return NO;
+        }
+        NSString *target = [disabled stringByReplacingOccurrencesOfString:@".jetslim.disabled" withString:@""];
+        NSError *err = nil;
+        if (![fm moveItemAtPath:disabled toPath:target error:&err]) {
+            if (outErr) *outErr = err.localizedDescription ?: @"Không thể khôi phục plist";
+            return NO;
+        }
+        RunTool(lctl, @[@"load", @"-w", target]);
+        return YES;
+    }
+}
+
+static NSString *FindJetsamPlistPath(void) {
+    NSString *dir = @"/System/Library/LaunchDaemons";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *model = DeviceModelString();
+    NSMutableArray<NSString *> *candidates = [NSMutableArray new];
+    if (model.length > 0) {
+        [candidates addObject:[NSString stringWithFormat:@"%@/com.apple.jetsamproperties.%@.plist", dir, model]];
+        if ([model hasSuffix:@"AP"] && model.length > 2) {
+            NSString *shortModel = [model substringToIndex:model.length - 2];
+            [candidates addObject:[NSString stringWithFormat:@"%@/com.apple.jetsamproperties.%@.plist", dir, shortModel]];
+        }
+    }
+    for (NSString *c in candidates) {
+        if ([fm fileExistsAtPath:c]) return c;
+    }
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *name in items) {
+        if ([name hasPrefix:@"com.apple.jetsamproperties."] && [name hasSuffix:@".plist"]) {
+            return [dir stringByAppendingPathComponent:name];
+        }
+    }
+    return nil;
+}
+
+static NSDictionary *LoadState(void) {
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kStatePath];
+    return [d isKindOfClass:NSDictionary.class] ? d : @{};
+}
+
+static void SaveState(NSDictionary *state) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:[kStatePath stringByDeletingLastPathComponent]
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    [state writeToFile:kStatePath atomically:YES];
+}
+
+static void ScaleMemoryNumbersInDict(NSMutableDictionary *dict, double factor, NSInteger minVal, NSInteger maxVal) {
+    NSArray *keys = @[@"ActiveSoftMemoryLimit", @"ActiveHardMemoryLimit",
+                      @"InactiveSoftMemoryLimit", @"InactiveHardMemoryLimit",
+                      @"UserHighWaterMark", @"SystemHighWaterMark"];
+    for (NSString *k in keys) {
+        id v = dict[k];
+        if ([v isKindOfClass:NSNumber.class]) {
+            NSInteger cur = [v integerValue];
+            if (cur > 0) {
+                NSInteger scaled = (NSInteger)llround((double)cur * factor);
+                if (minVal > 0 && scaled < minVal) scaled = minVal;
+                if (maxVal > 0 && scaled > maxVal) scaled = maxVal;
+                dict[k] = @(scaled);
+            }
+        }
+    }
+}
+
+static NSMutableDictionary *MutableDeepCopyPlist(id obj) {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:obj format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (!data) return nil;
+    id copied = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListMutableContainersAndLeaves format:NULL error:nil];
+    return [copied isKindOfClass:NSMutableDictionary.class] ? copied : nil;
+}
+
+static BOOL ApplyJetsamPreset(NSString *preset, NSString **outErr) {
+    NSString *plistPath = FindJetsamPlistPath();
+    if (!plistPath.length) {
+        if (outErr) *outErr = @"Không tìm thấy file com.apple.jetsamproperties của thiết bị";
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bakPath = [plistPath stringByAppendingString:@".jetslim.orig.bak"];
+    if (![fm fileExistsAtPath:bakPath]) {
+        NSError *copyErr = nil;
+        if (![fm copyItemAtPath:plistPath toPath:bakPath error:&copyErr]) {
+            if (outErr) *outErr = copyErr.localizedDescription ?: @"Không thể tạo backup gốc Jetsam";
+            return NO;
+        }
+    }
+
+    if ([preset isEqualToString:@"default"]) {
+        NSString *tmpPath = [plistPath stringByAppendingString:@".jetslim.tmp"];
+        [fm removeItemAtPath:tmpPath error:nil];
+        NSError *err = nil;
+        if (![fm copyItemAtPath:bakPath toPath:tmpPath error:&err]) {
+            if (outErr) *outErr = err.localizedDescription ?: @"Không thể chuẩn bị bản gốc";
+            return NO;
+        }
+        if (rename(tmpPath.fileSystemRepresentation, plistPath.fileSystemRepresentation) != 0) {
+            if (outErr) *outErr = @"Lỗi ghi file Jetsam gốc";
+            return NO;
+        }
+        NSMutableDictionary *st = [LoadState() mutableCopy];
+        st[@"jetsamPreset"] = @"default";
+        SaveState(st);
+        return YES;
+    }
+
+    NSDictionary *orig = [NSDictionary dictionaryWithContentsOfFile:bakPath];
+    NSMutableDictionary *root = MutableDeepCopyPlist(orig);
+    if (!root) {
+        if (outErr) *outErr = @"Không đọc được plist Jetsam gốc";
+        return NO;
+    }
+
+    double appFactor = [preset isEqualToString:@"max1gb"] ? 1.65 : 1.38;
+    double daemonFactor = [preset isEqualToString:@"max1gb"] ? 0.78 : 0.88;
+    NSInteger maxLimit = [preset isEqualToString:@"max1gb"] ? 640 : 560;
+    NSInteger minAppLimit = [preset isEqualToString:@"max1gb"] ? 384 : 280;
+
+    NSMutableDictionary *v4 = [root[@"Version4"] isKindOfClass:NSMutableDictionary.class] ? root[@"Version4"] : nil;
+    if (v4) {
+        NSMutableDictionary *app = [v4[@"Application"] isKindOfClass:NSMutableDictionary.class] ? v4[@"Application"] : nil;
+        if (app) {
+            NSMutableDictionary *appGlobal = [app[@"Global"] isKindOfClass:NSMutableDictionary.class] ? app[@"Global"] : nil;
+            if (appGlobal) ScaleMemoryNumbersInDict(appGlobal, appFactor, minAppLimit, maxLimit);
+            NSMutableDictionary *appOverride = [app[@"Override"] isKindOfClass:NSMutableDictionary.class] ? app[@"Override"] : nil;
+            if (!appOverride) {
+                appOverride = [NSMutableDictionary new];
+                app[@"Override"] = appOverride;
+            }
+            for (NSString *key in [appOverride allKeys]) {
+                if ([appOverride[key] isKindOfClass:NSMutableDictionary.class]) {
+                    ScaleMemoryNumbersInDict(appOverride[key], appFactor, minAppLimit, maxLimit);
+                }
+            }
+            if ([preset isEqualToString:@"max1gb"]) {
+                NSArray *priorityApps = @[@"app.backthread.companion", @"com.minhton.reynard", @"org.mozilla.reynard", @"com.apple.mobilesafari", @"com.lopitan.jetslim"];
+                for (NSString *bid in priorityApps) {
+                    NSMutableDictionary *entry = [appOverride[bid] isKindOfClass:NSMutableDictionary.class] ? appOverride[bid] : [NSMutableDictionary new];
+                    entry[@"ActiveSoftMemoryLimit"] = @512;
+                    entry[@"ActiveHardMemoryLimit"] = @600;
+                    appOverride[bid] = entry;
+                }
+            }
+        }
+        NSMutableDictionary *sys = [v4[@"System"] isKindOfClass:NSMutableDictionary.class] ? v4[@"System"] : nil;
+        if (sys) {
+            NSMutableDictionary *sysOverride = [sys[@"Override"] isKindOfClass:NSMutableDictionary.class] ? sys[@"Override"] : nil;
+            for (NSString *key in [sysOverride allKeys]) {
+                if (![key hasPrefix:@"com.apple."]) continue;
+                if ([key containsString:@"SpringBoard"] || [key containsString:@"backboardd"] || [key containsString:@"mediaserverd"] || [key containsString:@"CommCenter"]) continue;
+                if ([sysOverride[key] isKindOfClass:NSMutableDictionary.class]) {
+                    ScaleMemoryNumbersInDict(sysOverride[key], daemonFactor, 12, 180);
+                }
+            }
+        }
+    }
+
+    NSError *serErr = nil;
+    NSData *outData = [NSPropertyListSerialization dataWithPropertyList:root format:NSPropertyListBinaryFormat_v1_0 options:0 error:&serErr];
+    if (!outData || outData.length < 32) {
+        if (outErr) *outErr = serErr.localizedDescription ?: @"Lỗi tạo binary plist";
+        return NO;
+    }
+    NSString *tmpPath = [plistPath stringByAppendingString:@".jetslim.tmp"];
+    if (![outData writeToFile:tmpPath options:NSDataWritingAtomic error:&serErr]) {
+        if (outErr) *outErr = serErr.localizedDescription ?: @"Không ghi được file tạm Jetsam";
+        return NO;
+    }
+    chmod(tmpPath.fileSystemRepresentation, 0644);
+    if (rename(tmpPath.fileSystemRepresentation, plistPath.fileSystemRepresentation) != 0) {
+        if (outErr) *outErr = @"Không thể thay thế file Jetsam";
+        return NO;
+    }
+
+    NSMutableDictionary *st = [LoadState() mutableCopy];
+    st[@"jetsamPreset"] = preset;
+    SaveState(st);
+    return YES;
+}
+
+static BOOL ApplyJetsamBundleOverride(NSString *bundleId, NSInteger mb, NSString **outErr) {
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+    if (!bundleId.length || bundleId.length > 128 || [bundleId rangeOfCharacterFromSet:[allowed invertedSet]].location != NSNotFound) {
+        if (outErr) *outErr = @"Bundle ID không hợp lệ";
+        return NO;
+    }
+    NSString *plistPath = FindJetsamPlistPath();
+    if (!plistPath.length) {
+        if (outErr) *outErr = @"Không tìm thấy file Jetsam của thiết bị";
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bakPath = [plistPath stringByAppendingString:@".jetslim.orig.bak"];
+    if (![fm fileExistsAtPath:bakPath]) {
+        NSError *copyErr = nil;
+        if (![fm copyItemAtPath:plistPath toPath:bakPath error:&copyErr]) {
+            if (outErr) *outErr = copyErr.localizedDescription ?: @"Không tạo được backup gốc";
+            return NO;
+        }
+    }
+
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSMutableDictionary *root = MutableDeepCopyPlist(cur);
+    if (!root) {
+        if (outErr) *outErr = @"Không đọc được plist Jetsam";
+        return NO;
+    }
+    NSMutableDictionary *v4 = [root[@"Version4"] isKindOfClass:NSMutableDictionary.class] ? root[@"Version4"] : [NSMutableDictionary new];
+    NSMutableDictionary *app = [v4[@"Application"] isKindOfClass:NSMutableDictionary.class] ? v4[@"Application"] : [NSMutableDictionary new];
+    NSMutableDictionary *ov = [app[@"Override"] isKindOfClass:NSMutableDictionary.class] ? app[@"Override"] : [NSMutableDictionary new];
+    NSMutableDictionary *entry = [ov[bundleId] isKindOfClass:NSMutableDictionary.class] ? ov[bundleId] : [NSMutableDictionary new];
+    NSInteger clamped = MAX(128, MIN(768, mb));
+    entry[@"ActiveSoftMemoryLimit"] = @(clamped);
+    entry[@"ActiveHardMemoryLimit"] = @(MIN(800, clamped + 64));
+    ov[bundleId] = entry;
+    app[@"Override"] = ov;
+    v4[@"Application"] = app;
+    root[@"Version4"] = v4;
+
+    NSError *serErr = nil;
+    NSData *outData = [NSPropertyListSerialization dataWithPropertyList:root format:NSPropertyListBinaryFormat_v1_0 options:0 error:&serErr];
+    if (!outData) {
+        if (outErr) *outErr = serErr.localizedDescription ?: @"Lỗi serialize plist";
+        return NO;
+    }
+    NSString *tmpPath = [plistPath stringByAppendingString:@".jetslim.tmp"];
+    if (![outData writeToFile:tmpPath options:NSDataWritingAtomic error:&serErr]) {
+        if (outErr) *outErr = serErr.localizedDescription ?: @"Không ghi được file tạm";
+        return NO;
+    }
+    chmod(tmpPath.fileSystemRepresentation, 0644);
+    if (rename(tmpPath.fileSystemRepresentation, plistPath.fileSystemRepresentation) != 0) {
+        if (outErr) *outErr = @"Không cập nhật được file Jetsam";
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL BoostPidLimit(int pid, int mb, NSString **outErr) {
+    js_memctrl_fn memctrl = (js_memctrl_fn)dlsym(RTLD_DEFAULT, "memorystatus_control");
+    if (!memctrl) {
+        if (outErr) *outErr = @"memorystatus_control không khả dụng trên kernel này";
+        return NO;
+    }
+    uint32_t clamped = (uint32_t)MAX(64, MIN(1024, mb));
+    int r1 = memctrl(JS_MEMCTRL_SET_HWM, pid, clamped, NULL, 0);
+    int r2 = memctrl(JS_MEMCTRL_SET_TASK_LIMIT, pid, clamped, NULL, 0);
+    if (r1 == 0 || r2 == 0) return YES;
+    if (outErr) *outErr = [NSString stringWithFormat:@"memorystatus_control thất bại (errno=%d)", errno];
+    return NO;
+}
+
+static NSUInteger RemoveContentsOfDirSafe(NSString *dirPath) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:dirPath isDirectory:&isDir] || !isDir) return 0;
+    NSUInteger bytesFreed = 0;
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dirPath error:nil];
+    for (NSString *item in items) {
+        NSString *full = [dirPath stringByAppendingPathComponent:item];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        unsigned long long sz = [attrs[NSFileSize] unsignedLongLongValue];
+        if ([fm removeItemAtPath:full error:nil]) {
+            bytesFreed += (NSUInteger)sz;
+        }
+    }
+    return bytesFreed;
+}
+
+static NSDictionary *BuildStatusPayload(void) {
+    NSDictionary *mem = ReadMemoryStats();
+    NSDictionary *procData = RunningProcessesByNameOrPid();
+    NSSet *runningNames = procData[@"names"];
+    NSMutableArray *daemons = [NSMutableArray arrayWithCapacity:kAllowedDaemonCount];
+
+    for (size_t i = 0; i < kAllowedDaemonCount; i++) {
+        const JSDaemonSpec *s = &kAllowedDaemons[i];
+        NSString *ident = [NSString stringWithUTF8String:s->identifier];
+        NSString *activePath = DaemonActivePathForId(ident);
+        NSString *disabledPath = DaemonDisabledPathForId(ident);
+        if (!activePath && !disabledPath) continue;
+
+        NSString *shortName = ident.pathExtension.length ? ident.pathExtension : ident;
+        BOOL running = [runningNames containsObject:shortName] || [runningNames containsObject:ident];
+        [daemons addObject:@{
+            @"id": ident,
+            @"title": [NSString stringWithUTF8String:s->title],
+            @"category": [NSString stringWithUTF8String:s->category],
+            @"detail": [NSString stringWithUTF8String:s->detail],
+            @"safeAutoDisable": @(s->safeAutoDisable),
+            @"enabled": @(activePath != nil),
+            @"running": @(running)
+        }];
+    }
+
+    NSString *jetsamPath = FindJetsamPlistPath() ?: @"";
+    NSString *bakPath = jetsamPath.length ? [jetsamPath stringByAppendingString:@".jetslim.orig.bak"] : @"";
+    BOOL hasBackup = bakPath.length && [[NSFileManager defaultManager] fileExistsAtPath:bakPath];
+    NSDictionary *state = LoadState();
+
+    return @{
+        @"ok": @YES,
+        @"model": DeviceModelString(),
+        @"memory": mem,
+        @"jetsamPath": jetsamPath,
+        @"hasJetsamBackup": @(hasBackup),
+        @"jetsamPreset": state[@"jetsamPreset"] ?: @"default",
+        @"daemons": daemons,
+        @"rootUid": @(geteuid() == 0)
+    };
+}
+
+static void PrintJSONAndExit(NSDictionary *dict, int code) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+    if (data) {
+        fwrite(data.bytes, 1, data.length, stdout);
+        fputc('\n', stdout);
+    } else {
+        printf("{\"ok\":false,\"error\":\"json_encode_error\"}\n");
+    }
+    exit(code);
+}
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        EnsureRootUid();
+        if (argc < 2) {
+            PrintJSONAndExit(@{@"ok": @NO, @"error": @"missing_command"}, 2);
+        }
+        NSString *cmd = [NSString stringWithUTF8String:argv[1]];
+
+        if ([cmd isEqualToString:@"status"]) {
+            PrintJSONAndExit(BuildStatusPayload(), 0);
+        }
+        else if ([cmd isEqualToString:@"procs"]) {
+            NSDictionary *procData = RunningProcessesByNameOrPid();
+            NSArray *all = procData[@"list"] ?: @[];
+            NSArray *top = all.count > 40 ? [all subarrayWithRange:NSMakeRange(0, 40)] : all;
+            PrintJSONAndExit(@{@"ok": @YES, @"processes": top, @"memory": ReadMemoryStats()}, 0);
+        }
+        else if ([cmd isEqualToString:@"daemon-set"] && argc >= 4) {
+            NSString *ident = [NSString stringWithUTF8String:argv[2]];
+            const JSDaemonSpec *spec = FindAllowedDaemon(ident);
+            if (!spec) {
+                PrintJSONAndExit(@{@"ok": @NO, @"error": @"Daemon không nằm trong danh sách an toàn"}, 1);
+            }
+            BOOL enable = atoi(argv[3]) != 0;
+            NSString *err = nil;
+            BOOL ok = SetDaemonEnabled(spec, enable, &err);
+            NSMutableDictionary *res = [BuildStatusPayload() mutableCopy];
+            res[@"ok"] = @(ok);
+            if (!ok && err) res[@"error"] = err;
+            PrintJSONAndExit(res, ok ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"daemon-preset"] && argc >= 3) {
+            NSString *mode = [NSString stringWithUTF8String:argv[2]];
+            BOOL restoreAll = [mode isEqualToString:@"restore"];
+            NSUInteger changed = 0;
+            for (size_t i = 0; i < kAllowedDaemonCount; i++) {
+                const JSDaemonSpec *spec = &kAllowedDaemons[i];
+                if (restoreAll) {
+                    NSString *ident = [NSString stringWithUTF8String:spec->identifier];
+                    if (DaemonDisabledPathForId(ident) && SetDaemonEnabled(spec, YES, NULL)) {
+                        changed++;
+                    }
+                } else if (spec->safeAutoDisable) {
+                    NSString *ident = [NSString stringWithUTF8String:spec->identifier];
+                    if (DaemonActivePathForId(ident) && SetDaemonEnabled(spec, NO, NULL)) {
+                        changed++;
+                    }
+                }
+            }
+            NSMutableDictionary *res = [BuildStatusPayload() mutableCopy];
+            res[@"changed"] = @(changed);
+            PrintJSONAndExit(res, 0);
+        }
+        else if ([cmd isEqualToString:@"purge"]) {
+            NSDictionary *before = ReadMemoryStats();
+            NSUInteger cleanedBytes = 0;
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSArray *cacheTargets = @[
+                @"/var/mobile/Library/Caches/com.apple.Safari/WebKitCache",
+                @"/var/mobile/Library/Caches/com.apple.WebKit.WebContent",
+                @"/var/mobile/Library/Caches/com.apple.WebKit.Networking",
+                @"/var/mobile/Library/Caches/com.apple.CacheDeleteAppContainerCaches"
+            ];
+            for (NSString *path in cacheTargets) {
+                cleanedBytes += RemoveContentsOfDirSafe(path);
+            }
+            NSString *varTmp = @"/var/mobile/Library/Caches";
+            for (NSString *item in [fm contentsOfDirectoryAtPath:varTmp error:nil]) {
+                if ([item containsString:@"WebKit"] || [item containsString:@"CrashReporter"]) {
+                    cleanedBytes += RemoveContentsOfDirSafe([varTmp stringByAppendingPathComponent:item]);
+                }
+            }
+            NSDictionary *procData = RunningProcessesByNameOrPid();
+            NSInteger stoppedCount = 0;
+            for (NSDictionary *p in procData[@"list"]) {
+                NSString *name = p[@"name"];
+                for (size_t i = 0; i < kAllowedDaemonCount; i++) {
+                    NSString *ident = [NSString stringWithUTF8String:kAllowedDaemons[i].identifier];
+                    NSString *shortName = ident.pathExtension ?: ident;
+                    if (DaemonDisabledPathForId(ident) && ([name isEqualToString:shortName] || [name isEqualToString:ident])) {
+                        kill([p[@"pid"] intValue], SIGTERM);
+                        stoppedCount++;
+                    }
+                }
+            }
+            usleep(250000);
+            NSDictionary *after = ReadMemoryStats();
+            double freedMB = MAX(0.0, [after[@"availableMB"] doubleValue] - [before[@"availableMB"] doubleValue]);
+            PrintJSONAndExit(@{
+                @"ok": @YES,
+                @"before": before,
+                @"after": after,
+                @"freedMB": @(round(freedMB * 10.0) / 10.0),
+                @"cleanedKB": @(cleanedBytes / 1024),
+                @"stoppedDaemons": @(stoppedCount),
+                @"memory": after
+            }, 0);
+        }
+        else if ([cmd isEqualToString:@"boost-pid"] && argc >= 4) {
+            int pid = atoi(argv[2]);
+            int mb = atoi(argv[3]);
+            if (pid <= 1) PrintJSONAndExit(@{@"ok": @NO, @"error": @"PID không hợp lệ"}, 1);
+            NSString *err = nil;
+            BOOL ok = BoostPidLimit(pid, mb, &err);
+            PrintJSONAndExit(ok ? @{@"ok": @YES, @"pid": @(pid), @"limitMB": @(mb)} : @{@"ok": @NO, @"error": err ?: @"Không nâng được Jetsam"}, ok ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"boost-apps"] && argc >= 3) {
+            int mb = atoi(argv[2]);
+            NSDictionary *procData = RunningProcessesByNameOrPid();
+            NSInteger boosted = 0;
+            NSMutableArray *names = [NSMutableArray new];
+            for (NSDictionary *p in procData[@"list"]) {
+                NSString *name = p[@"name"];
+                BOOL userApp = [p[@"isUserApp"] boolValue];
+                BOOL interesting = userApp ||
+                    [name containsString:@"Reynard"] ||
+                    [name containsString:@"Gecko"] ||
+                    [name containsString:@"BackThread"] ||
+                    [name containsString:@"MobileSafari"] ||
+                    [name containsString:@"WebContent"];
+                if (interesting && BoostPidLimit([p[@"pid"] intValue], mb, NULL)) {
+                    boosted++;
+                    [names addObject:name];
+                }
+            }
+            PrintJSONAndExit(@{@"ok": @YES, @"boosted": @(boosted), @"limitMB": @(mb), @"apps": names}, 0);
+        }
+        else if ([cmd isEqualToString:@"kill-pid"] && argc >= 3) {
+            int pid = atoi(argv[2]);
+            if (pid <= 1 || pid == getpid()) PrintJSONAndExit(@{@"ok": @NO, @"error": @"Không thể tắt tiến trình này"}, 1);
+            NSDictionary *procData = RunningProcessesByNameOrPid();
+            for (NSDictionary *p in procData[@"list"]) {
+                if ([p[@"pid"] intValue] == pid) {
+                    if (![p[@"killable"] boolValue]) {
+                        PrintJSONAndExit(@{@"ok": @NO, @"error": @"Tiến trình hệ thống quan trọng không được tắt"}, 1);
+                    }
+                    int rc = kill(pid, SIGTERM);
+                    if (rc != 0) PrintJSONAndExit(@{@"ok": @NO, @"error": @"Không gửi được tín hiệu SIGTERM"}, 1);
+                    usleep(180000);
+                    PrintJSONAndExit(@{@"ok": @YES, @"pid": @(pid), @"memory": ReadMemoryStats()}, 0);
+                }
+            }
+            PrintJSONAndExit(@{@"ok": @NO, @"error": @"Không tìm thấy tiến trình"}, 1);
+        }
+        else if ([cmd isEqualToString:@"jetsam-preset"] && argc >= 3) {
+            NSString *preset = [NSString stringWithUTF8String:argv[2]];
+            if (![@[@"default", @"lenient", @"max1gb"] containsObject:preset]) {
+                PrintJSONAndExit(@{@"ok": @NO, @"error": @"Preset không hợp lệ"}, 1);
+            }
+            NSString *err = nil;
+            BOOL ok = ApplyJetsamPreset(preset, &err);
+            NSMutableDictionary *res = [BuildStatusPayload() mutableCopy];
+            res[@"ok"] = @(ok);
+            if (!ok && err) res[@"error"] = err;
+            PrintJSONAndExit(res, ok ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"jetsam-override"] && argc >= 4) {
+            NSString *bid = [NSString stringWithUTF8String:argv[2]];
+            NSInteger mb = atoi(argv[3]);
+            NSString *err = nil;
+            BOOL ok = ApplyJetsamBundleOverride(bid, mb, &err);
+            PrintJSONAndExit(ok ? @{@"ok": @YES, @"bundleId": bid, @"limitMB": @(mb)} : @{@"ok": @NO, @"error": err ?: @"Lỗi"}, ok ? 0 : 1);
+        }
+
+        PrintJSONAndExit(@{@"ok": @NO, @"error": @"unknown_command"}, 2);
+    }
+    return 0;
+}
