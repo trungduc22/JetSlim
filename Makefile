@@ -15,5 +15,5 @@ include $(THEOS_MAKE_PATH)/aggregate.mk
 
 after-stage::
 	install -d "$(THEOS_STAGING_DIR)/DEBIAN"
-	printf '#!/bin/sh\nchown root:wheel /Applications/JetSlim.app/jetslim_helper 2>/dev/null || true\nchmod 4755 /Applications/JetSlim.app/jetslim_helper 2>/dev/null || true\nuicache -p /Applications/JetSlim.app 2>/dev/null || uicache 2>/dev/null || true\n' > "$(THEOS_STAGING_DIR)/DEBIAN/postinst"
+	printf '#!/bin/sh\nexport PATH="/usr/sbin:/usr/bin:/sbin:/bin:$$PATH"\nchmod 0755 /Applications/JetSlim.app/JetSlim 2>/dev/null || true\nchown root:wheel /Applications/JetSlim.app/jetslim_helper 2>/dev/null || true\nchmod 4755 /Applications/JetSlim.app/jetslim_helper 2>/dev/null || true\nuicache -p /Applications/JetSlim.app 2>/dev/null || uicache 2>/dev/null || true\n' > "$(THEOS_STAGING_DIR)/DEBIAN/postinst"
 	chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN/postinst"

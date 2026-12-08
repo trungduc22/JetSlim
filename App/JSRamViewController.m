@@ -185,9 +185,17 @@
 - (void)refreshAll {
     __weak typeof(self) weakSelf = self;
     [JSHelperBridge runCommand:@[@"procs"] completion:^(NSDictionary * _Nullable result, NSString * _Nullable error) {
-        (void)error;
         JSRamViewController *strong = weakSelf;
         if (!strong) return;
+        if (error) {
+            strong->_bannerSuccess = NO;
+            strong->_bannerText = error;
+            [strong updateHeaderUI];
+            return;
+        }
+        if (!strong->_bannerSuccess) {
+            strong->_bannerText = nil;
+        }
         if ([result[@"memory"] isKindOfClass:NSDictionary.class]) {
             strong->_memory = result[@"memory"];
         }

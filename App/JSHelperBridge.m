@@ -2,7 +2,9 @@
 #import <mach/mach.h>
 #import <mach/mach_host.h>
 #import <sys/sysctl.h>
+#import <sys/stat.h>
 #import <spawn.h>
+#import <string.h>
 
 extern char **environ;
 
@@ -75,8 +77,11 @@ extern char **environ;
 
         if (rc != 0 || pid <= 0) {
             close(pipeFds[0]);
+            struct stat st;
+            unsigned int modeOct = (stat(exe.UTF8String, &st) == 0) ? (unsigned int)(st.st_mode & 07777) : 0;
+            NSString *msg = [NSString stringWithFormat:@"Không khởi chạy được helper (rc=%d: %s, mode=%o)", rc, strerror(rc), modeOct];
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(nil, [NSString stringWithFormat:@"Không khởi chạy được helper (rc=%d)", rc]);
+                if (completion) completion(nil, msg);
             });
             return;
         }
@@ -97,7 +102,17 @@ extern char **environ;
         NSDictionary *dict = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
         NSString *err = nil;
         if (!dict) {
-            err = jsonErr.localizedDescription ?: @"Helper không trả dữ liệu hợp lệ";
+            if (buf.length == 0) {
+                if (WIFSIGNALED(status)) {
+                    err = [NSString stringWithFormat:@"Helper bị dừng bởi signal %d", WTERMSIG(status)];
+                } else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+                    err = [NSString stringWithFormat:@"Helper thoát với mã lỗi %d", WEXITSTATUS(status)];
+                } else {
+                    err = @"Helper không trả dữ liệu";
+                }
+            } else {
+                err = jsonErr.localizedDescription ?: @"Helper không trả dữ liệu hợp lệ";
+            }
         } else if (dict[@"ok"] && ![dict[@"ok"] boolValue]) {
             err = [dict[@"error"] isKindOfClass:NSString.class] ? dict[@"error"] : @"Thao tác thất bại";
         }

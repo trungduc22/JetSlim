@@ -46,30 +46,48 @@ typedef struct {
     const char *category;
     const char *detail;
     BOOL safeAutoDisable;
+    BOOL bypassAutoDisable;
 } JSDaemonSpec;
 
 static const JSDaemonSpec kAllowedDaemons[] = {
-    {"com.apple.mobile.softwareupdated",        "OTA Software Update",   "Cập nhật iOS",     "Tải & kiểm tra cập nhật iOS tự động", YES},
-    {"com.apple.OTATaskingAgent",               "OTA Tasking Agent",     "Cập nhật iOS",     "Tác vụ nền kiểm tra firmware OTA",    YES},
-    {"com.apple.analyticsd",                    "Apple Analytics",       "Theo dõi & Log",   "Thu thập thống kê phân tích nền",     YES},
-    {"com.apple.osanalytics.osanalyticshelper", "OS Analytics Helper",   "Theo dõi & Log",   "Ghi nhật ký chẩn đoán hệ thống",     YES},
-    {"com.apple.ReportCrash",                   "ReportCrash",           "Theo dõi & Log",   "Tạo file báo cáo khi app lỗi",        YES},
-    {"com.apple.CrashHousekeeping",             "Crash Housekeeping",    "Theo dõi & Log",   "Dọn dẹp báo cáo crash nền",           YES},
-    {"com.apple.spindump",                      "Spindump",              "Theo dõi & Log",   "Ghi dump khi tiến trình phản hồi chậm", YES},
-    {"com.apple.PerfPowerServices",             "PerfPower Services",    "Theo dõi & Log",   "Đo hiệu năng & nhật ký pin nền",      YES},
-    {"com.apple.powerlogd",                     "Powerlog Daemon",       "Theo dõi & Log",   "Ghi dữ liệu tiêu thụ pin",            YES},
-    {"com.apple.symptomsd",                     "Symptoms Daemon",       "Theo dõi & Log",   "Giám sát trạng thái mạng nền",        YES},
-    {"com.apple.tipsd",                         "Tips Daemon",           "Dịch vụ phụ",      "Thông báo & gợi ý mẹo iOS",           YES},
-    {"com.apple.duetexpertd",                   "Duet Suggestions",      "Dịch vụ phụ",      "Gợi ý Siri & dự đoán mở app",         YES},
-    {"com.apple.passd",                         "Wallet / Passbook",     "Dịch vụ phụ",      "Quản lý thẻ & Apple Pay nền",         NO},
-    {"com.apple.homed",                         "HomeKit Daemon",        "Dịch vụ phụ",      "Đồng bộ thiết bị nhà thông minh",     NO},
-    {"com.apple.healthd",                       "HealthKit Daemon",      "Dịch vụ phụ",      "Thu thập & đồng bộ dữ liệu Sức khỏe", NO},
-    {"com.apple.GameController.gamecontrollerd","Game Controller",       "Dịch vụ phụ",      "Hỗ trợ tay cầm chơi game",            NO},
-    {"com.apple.assistivetouchd",               "AssistiveTouch",        "Dịch vụ phụ",      "Nút Home ảo AssistiveTouch",          NO},
-    {"com.apple.voiced",                        "Voice Control",         "Dịch vụ phụ",      "Điều khiển bằng giọng nói cũ",        NO},
-    {"com.apple.PrintUITool",                   "AirPrint Service",      "Dịch vụ phụ",      "Dịch vụ tìm máy in AirPrint",         NO},
-    {"com.apple.itunescloudd",                  "iTunes Cloud",          "Dịch vụ phụ",      "Đồng bộ thư viện iTunes / Apple Music", NO},
-    {"com.apple.ScreenTimeAgent",               "Screen Time",           "Dịch vụ phụ",      "Thống kê Thời gian sử dụng",          NO},
+    // Máy Bypass (Không SIM / Sóng / Nghe gọi / Nhắn tin) - Giữ nguyên Wi-Fi, Bluetooth, Audio, Cydia/Sileo
+    {"com.apple.CommCenter",                    "CommCenter (Sóng & SIM)",      "Máy Bypass (Không SIM)", "Quản lý baseband, SIM & mạng di động 3G/4G",            NO,  YES},
+    {"com.apple.CommCenterRootHelper",          "CommCenter Root Helper",       "Máy Bypass (Không SIM)", "Tiến trình hỗ trợ sóng & baseband mức root",           NO,  YES},
+    {"com.apple.CommCenterMobileHelper",        "CommCenter Mobile Helper",     "Máy Bypass (Không SIM)", "Tiến trình hỗ trợ nhà mạng & SIM",                      NO,  YES},
+    {"com.apple.callservicesd",                 "CallServices (Nghe gọi)",      "Máy Bypass (Không SIM)", "Dịch vụ cuộc gọi thoại & CallKit",                      NO,  YES},
+    {"com.apple.imagent",                       "iMessage / SMS Agent",         "Máy Bypass (Không SIM)", "Nhắn tin SMS, MMS & iMessage nền",                      NO,  YES},
+    {"com.apple.imtransferagent",               "iMessage File Transfer",       "Máy Bypass (Không SIM)", "Truyền tệp đính kèm cho Tin nhắn",                      NO,  YES},
+    {"com.apple.avconferenced",                 "FaceTime / AV Conference",     "Máy Bypass (Không SIM)", "Dịch vụ gọi video/audio FaceTime",                      NO,  YES},
+    {"com.apple.vmd",                           "Voicemail Daemon",             "Máy Bypass (Không SIM)", "Hộp thư thoại nhà mạng",                                 NO,  YES},
+    {"com.apple.MobileInternetSharing",         "Personal Hotspot (4G)",        "Máy Bypass (Không SIM)", "Phát Wi-Fi từ mạng di động",                            NO,  YES},
+    {"com.apple.carkitd",                       "CarPlay / CarKit",             "Máy Bypass (Không SIM)", "Kết nối xe hơi CarPlay",                                NO,  YES},
+    {"com.apple.findmydeviced",                 "Find My iPhone",               "Máy Bypass (Không SIM)", "Dịch vụ Tìm iPhone nền",                                NO,  YES},
+    {"com.apple.icloud.fmfd",                   "Find My Friends",              "Máy Bypass (Không SIM)", "Chia sẻ vị trí Find My Friends",                        NO,  YES},
+    {"com.apple.familycircled",                 "Family Sharing",               "Máy Bypass (Không SIM)", "Đồng bộ Chia sẻ trong gia đình iCloud",                 NO,  YES},
+    {"com.apple.locationd",                     "Định vị GPS (Tùy chọn)",       "Máy Bypass (Không SIM)", "Tắt thủ công nếu không dùng Bản đồ (~15-20 MB RAM)",    NO,  NO},
+
+    // Cập nhật iOS & Theo dõi / Log (An toàn cho mọi máy)
+    {"com.apple.mobile.softwareupdated",        "OTA Software Update",   "Cập nhật iOS",     "Tải & kiểm tra cập nhật iOS tự động",   YES, NO},
+    {"com.apple.OTATaskingAgent",               "OTA Tasking Agent",     "Cập nhật iOS",     "Tác vụ nền kiểm tra firmware OTA",      YES, NO},
+    {"com.apple.analyticsd",                    "Apple Analytics",       "Theo dõi & Log",   "Thu thập thống kê phân tích nền",       YES, NO},
+    {"com.apple.osanalytics.osanalyticshelper", "OS Analytics Helper",   "Theo dõi & Log",   "Ghi nhật ký chẩn đoán hệ thống",       YES, NO},
+    {"com.apple.ReportCrash",                   "ReportCrash",           "Theo dõi & Log",   "Tạo file báo cáo khi app lỗi",          YES, NO},
+    {"com.apple.CrashHousekeeping",             "Crash Housekeeping",    "Theo dõi & Log",   "Dọn dẹp báo cáo crash nền",             YES, NO},
+    {"com.apple.spindump",                      "Spindump",              "Theo dõi & Log",   "Ghi dump khi tiến trình phản hồi chậm", YES, NO},
+    {"com.apple.PerfPowerServices",             "PerfPower Services",    "Theo dõi & Log",   "Đo hiệu năng & nhật ký pin nền",        YES, NO},
+    {"com.apple.powerlogd",                     "Powerlog Daemon",       "Theo dõi & Log",   "Ghi dữ liệu tiêu thụ pin",              YES, NO},
+    {"com.apple.symptomsd",                     "Symptoms Daemon",       "Theo dõi & Log",   "Giám sát trạng thái mạng nền",          YES, NO},
+    {"com.apple.tipsd",                         "Tips Daemon",           "Dịch vụ phụ",      "Thông báo & gợi ý mẹo iOS",             YES, NO},
+    {"com.apple.duetexpertd",                   "Duet Suggestions",      "Dịch vụ phụ",      "Gợi ý Siri & dự đoán mở app",           YES, NO},
+    {"com.apple.passd",                         "Wallet / Passbook",     "Dịch vụ phụ",      "Quản lý thẻ & Apple Pay nền",           NO,  NO},
+    {"com.apple.homed",                         "HomeKit Daemon",        "Dịch vụ phụ",      "Đồng bộ thiết bị nhà thông minh",       NO,  NO},
+    {"com.apple.healthd",                       "HealthKit Daemon",      "Dịch vụ phụ",      "Thu thập & đồng bộ dữ liệu Sức khỏe",   NO,  NO},
+    {"com.apple.GameController.gamecontrollerd","Game Controller",       "Dịch vụ phụ",      "Hỗ trợ tay cầm chơi game",              NO,  NO},
+    {"com.apple.assistivetouchd",               "AssistiveTouch",        "Dịch vụ phụ",      "Nút Home ảo AssistiveTouch",            NO,  NO},
+    {"com.apple.voiced",                        "Voice Control",         "Dịch vụ phụ",      "Điều khiển bằng giọng nói cũ",          NO,  NO},
+    {"com.apple.PrintUITool",                   "AirPrint Service",      "Dịch vụ phụ",      "Dịch vụ tìm máy in AirPrint",           NO,  NO},
+    {"com.apple.itunescloudd",                  "iTunes Cloud",          "Dịch vụ phụ",      "Đồng bộ thư viện iTunes / Apple Music", NO,  NO},
+    {"com.apple.ScreenTimeAgent",               "Screen Time",           "Dịch vụ phụ",      "Thống kê Thời gian sử dụng",            NO,  NO},
 };
 
 static const size_t kAllowedDaemonCount = sizeof(kAllowedDaemons) / sizeof(kAllowedDaemons[0]);
@@ -190,7 +208,7 @@ static NSDictionary *RunningProcessesByNameOrPid(void) {
             }
         }
         BOOL critical = [@[@"kernel_task", @"launchd", @"SpringBoard", @"backboardd", @"mediaserverd",
-                             @"CommCenter", @"configd", @"mDNSResponder", @"JetSlim", @"jetslim_helper"] containsObject:name];
+                             @"wifid", @"configd", @"mDNSResponder", @"JetSlim", @"jetslim_helper"] containsObject:name];
         BOOL isUserApp = [path hasPrefix:@"/var/containers/Bundle/Application/"] ||
                          ([path hasPrefix:@"/Applications/"] && ![name isEqualToString:@"JetSlim"]);
         [names addObject:name];
@@ -439,7 +457,7 @@ static BOOL ApplyJetsamPreset(NSString *preset, NSString **outErr) {
             NSMutableDictionary *sysOverride = [sys[@"Override"] isKindOfClass:NSMutableDictionary.class] ? sys[@"Override"] : nil;
             for (NSString *key in [sysOverride allKeys]) {
                 if (![key hasPrefix:@"com.apple."]) continue;
-                if ([key containsString:@"SpringBoard"] || [key containsString:@"backboardd"] || [key containsString:@"mediaserverd"] || [key containsString:@"CommCenter"]) continue;
+                if ([key containsString:@"SpringBoard"] || [key containsString:@"backboardd"] || [key containsString:@"mediaserverd"] || [key containsString:@"wifid"] || [key containsString:@"configd"]) continue;
                 if ([sysOverride[key] isKindOfClass:NSMutableDictionary.class]) {
                     ScaleMemoryNumbersInDict(sysOverride[key], daemonFactor, 12, 180);
                 }
@@ -580,6 +598,7 @@ static NSDictionary *BuildStatusPayload(void) {
             @"category": [NSString stringWithUTF8String:s->category],
             @"detail": [NSString stringWithUTF8String:s->detail],
             @"safeAutoDisable": @(s->safeAutoDisable),
+            @"bypassAutoDisable": @(s->bypassAutoDisable),
             @"enabled": @(activePath != nil),
             @"running": @(running)
         }];
@@ -646,23 +665,27 @@ int main(int argc, const char *argv[]) {
         }
         else if ([cmd isEqualToString:@"daemon-preset"] && argc >= 3) {
             NSString *mode = [NSString stringWithUTF8String:argv[2]];
+            if (![@[@"safe", @"bypass", @"restore"] containsObject:mode]) {
+                PrintJSONAndExit(@{@"ok": @NO, @"error": @"Chế độ daemon không hợp lệ"}, 1);
+            }
             BOOL restoreAll = [mode isEqualToString:@"restore"];
+            BOOL bypassMode = [mode isEqualToString:@"bypass"];
             NSUInteger changed = 0;
             for (size_t i = 0; i < kAllowedDaemonCount; i++) {
                 const JSDaemonSpec *spec = &kAllowedDaemons[i];
+                NSString *ident = [NSString stringWithUTF8String:spec->identifier];
                 if (restoreAll) {
-                    NSString *ident = [NSString stringWithUTF8String:spec->identifier];
                     if (DaemonDisabledPathForId(ident) && SetDaemonEnabled(spec, YES, NULL)) {
                         changed++;
                     }
-                } else if (spec->safeAutoDisable) {
-                    NSString *ident = [NSString stringWithUTF8String:spec->identifier];
+                } else if (spec->safeAutoDisable || (bypassMode && spec->bypassAutoDisable)) {
                     if (DaemonActivePathForId(ident) && SetDaemonEnabled(spec, NO, NULL)) {
                         changed++;
                     }
                 }
             }
             NSMutableDictionary *res = [BuildStatusPayload() mutableCopy];
+            res[@"mode"] = mode;
             res[@"changed"] = @(changed);
             PrintJSONAndExit(res, 0);
         }
