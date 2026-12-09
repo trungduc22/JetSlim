@@ -4,6 +4,7 @@
 #import "JSDaemonsViewController.h"
 #import "JSJetsamViewController.h"
 #import "JSSystemTweaksViewController.h"
+#import "JSBatteryDeskViewController.h"
 
 @implementation JSAppDelegate
 
@@ -25,6 +26,7 @@
     JSDaemonsViewController *daemonsVC = [[JSDaemonsViewController alloc] initWithNativeStyle];
     JSJetsamViewController *jetsamVC = [[JSJetsamViewController alloc] initWithNativeStyle];
     JSSystemTweaksViewController *sysVC = [[JSSystemTweaksViewController alloc] initWithNativeStyle];
+    JSBatteryDeskViewController *batteryVC = [[JSBatteryDeskViewController alloc] initWithNativeStyle];
 
     UITabBarController *tabs = [UITabBarController new];
     [JSTheme styleTabBar:tabs.tabBar];
@@ -33,6 +35,7 @@
         [self wrapped:daemonsVC title:@"Daemons" icon:@"daemons" tag:1],
         [self wrapped:jetsamVC title:@"Jetsam" icon:@"jetsam" tag:2],
         [self wrapped:sysVC title:@"Hệ thống" icon:@"sys" tag:3],
+        [self wrapped:batteryVC title:@"Pin & Bàn" icon:@"battery" tag:4],
     ];
 
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];

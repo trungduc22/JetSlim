@@ -872,6 +872,253 @@ static void PrintJSONAndExit(NSDictionary *dict, int code) {
     exit(code);
 }
 
+static NSString *const kChargeDaemonPlistPath = @"/Library/LaunchDaemons/com.lopitan.jetslim.chargelimiter.plist";
+
+typedef CFMutableDictionaryRef (*js_iokit_matching_fn)(const char *name);
+typedef uint32_t (*js_iokit_get_service_fn)(mach_port_t masterPort, CFDictionaryRef matching);
+typedef kern_return_t (*js_iokit_create_props_fn)(uint32_t entry, CFMutableDictionaryRef *properties, CFAllocatorRef allocator, uint32_t options);
+typedef kern_return_t (*js_iokit_set_prop_fn)(uint32_t entry, CFStringRef propertyName, CFTypeRef property);
+typedef kern_return_t (*js_iokit_release_fn)(uint32_t object);
+
+typedef struct {
+    void *handle;
+    js_iokit_matching_fn matching;
+    js_iokit_get_service_fn getService;
+    js_iokit_create_props_fn createProps;
+    js_iokit_set_prop_fn setProp;
+    js_iokit_release_fn releaseObj;
+} JSIOKitAPI;
+
+static BOOL LoadIOKitAPI(JSIOKitAPI *api) {
+    memset(api, 0, sizeof(*api));
+    api->handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    if (!api->handle) return NO;
+    api->matching = (js_iokit_matching_fn)dlsym(api->handle, "IOServiceMatching");
+    api->getService = (js_iokit_get_service_fn)dlsym(api->handle, "IOServiceGetMatchingService");
+    api->createProps = (js_iokit_create_props_fn)dlsym(api->handle, "IORegistryEntryCreateCFProperties");
+    api->setProp = (js_iokit_set_prop_fn)dlsym(api->handle, "IORegistryEntrySetCFProperty");
+    api->releaseObj = (js_iokit_release_fn)dlsym(api->handle, "IOObjectRelease");
+    return api->matching && api->getService && api->createProps && api->setProp && api->releaseObj;
+}
+
+static uint32_t FindChargerService(const JSIOKitAPI *api, NSString **outServiceName) {
+    NSArray<NSString *> *names = @[@"AppleARMPMUCharger", @"IOPMPowerSource"];
+    for (NSString *name in names) {
+        CFMutableDictionaryRef match = api->matching(name.UTF8String);
+        if (!match) continue;
+        uint32_t svc = api->getService(0, match);
+        if (svc != 0) {
+            if (outServiceName) *outServiceName = name;
+            return svc;
+        }
+    }
+    return 0;
+}
+
+static NSDictionary *ReadBatteryTelemetry(void) {
+    JSIOKitAPI api;
+    if (!LoadIOKitAPI(&api)) {
+        return @{@"available": @NO, @"error": @"Không nạp được IOKit.framework"};
+    }
+    NSString *svcName = @"";
+    uint32_t svc = FindChargerService(&api, &svcName);
+    if (svc == 0) {
+        return @{@"available": @NO, @"error": @"Không tìm thấy AppleARMPMUCharger / IOPMPowerSource"};
+    }
+    CFMutableDictionaryRef propsRef = NULL;
+    kern_return_t kr = api.createProps(svc, &propsRef, kCFAllocatorDefault, 0);
+    api.releaseObj(svc);
+    if (kr != KERN_SUCCESS || !propsRef) {
+        return @{@"available": @NO, @"service": svcName, @"error": [NSString stringWithFormat:@"IORegistryEntryCreateCFProperties thất bại (0x%x)", kr]};
+    }
+    NSDictionary *props = CFBridgingRelease(propsRef);
+    NSInteger curCap = [props[@"CurrentCapacity"] integerValue];
+    NSInteger maxCap = [props[@"MaxCapacity"] integerValue];
+    NSInteger pct = 0;
+    if (maxCap > 0 && maxCap <= 100) {
+        pct = curCap;
+    } else if (maxCap > 0) {
+        pct = (NSInteger)llround(((double)curCap * 100.0) / (double)maxCap);
+    } else {
+        pct = curCap;
+    }
+    pct = MAX(0, MIN(100, pct));
+
+    double tempRaw = [props[@"Temperature"] doubleValue];
+    double tempC = (tempRaw > 100.0) ? (tempRaw / 100.0) : tempRaw;
+    NSInteger voltageMv = [props[@"Voltage"] integerValue];
+    NSInteger amperageMa = [props[@"InstantAmperage"] integerValue];
+    BOOL isCharging = [props[@"IsCharging"] boolValue];
+    BOOL extConnected = [props[@"ExternalConnected"] boolValue];
+    BOOL chargeCapable = props[@"ExternalChargeCapable"] ? [props[@"ExternalChargeCapable"] boolValue] : YES;
+
+    return @{
+        @"available": @YES,
+        @"service": svcName,
+        @"batteryPct": @(pct),
+        @"isCharging": @(isCharging),
+        @"externalConnected": @(extConnected),
+        @"externalChargeCapable": @(chargeCapable),
+        @"tempC": @(round(tempC * 10.0) / 10.0),
+        @"voltageMv": @(voltageMv),
+        @"amperageMa": @(amperageMa)
+    };
+}
+
+static BOOL JSSetChargerCharging(BOOL allowCharging, NSString **outMethod, NSString **outErr) {
+    JSIOKitAPI api;
+    if (!LoadIOKitAPI(&api)) {
+        if (outErr) *outErr = @"Không nạp được IOKit.framework";
+        return NO;
+    }
+    NSString *svcName = @"";
+    uint32_t svc = FindChargerService(&api, &svcName);
+    if (svc == 0) {
+        if (outErr) *outErr = @"Không tìm thấy thiết bị sạc AppleARMPMUCharger";
+        return NO;
+    }
+    CFBooleanRef val = allowCharging ? kCFBooleanTrue : kCFBooleanFalse;
+    kern_return_t kr1 = api.setProp(svc, CFSTR("IsCharging"), val);
+    kern_return_t kr2 = api.setProp(svc, CFSTR("ExternalChargeCapable"), val);
+    api.releaseObj(svc);
+
+    if (outMethod) {
+        *outMethod = [NSString stringWithFormat:@"%@ (IsCharging=0x%x, ChargeCapable=0x%x)", svcName, kr1, kr2];
+    }
+    if (kr1 == KERN_SUCCESS || kr2 == KERN_SUCCESS) {
+        return YES;
+    }
+    if (outErr) {
+        *outErr = [NSString stringWithFormat:@"PMU/IOKit từ chối ghi thuộc tính sạc (0x%x / 0x%x) — cần kiểm chứng trên máy thật", kr1, kr2];
+    }
+    return NO;
+}
+
+static NSString *NowIsoUtc(void) {
+    NSISO8601DateFormatter *fmt = [NSISO8601DateFormatter new];
+    fmt.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+    return [fmt stringFromDate:[NSDate date]] ?: @"";
+}
+
+static void SetChargeDaemonLoaded(BOOL enabled) {
+    if (![[NSFileManager defaultManager] fileExistsAtPath:kChargeDaemonPlistPath]) return;
+    NSString *lctl = LaunchctlPath();
+    if (enabled) {
+        RunTool(lctl, @[@"load", @"-w", kChargeDaemonPlistPath]);
+    } else {
+        RunTool(lctl, @[@"unload", @"-w", kChargeDaemonPlistPath]);
+    }
+}
+
+static NSDictionary *EvaluateChargeTick(BOOL forceRestore) {
+    NSMutableDictionary *st = [LoadState() mutableCopy];
+    BOOL enabled = !forceRestore && [st[@"chargeLimiterEnabled"] boolValue];
+    NSInteger lowPct = st[@"chargeLowPct"] ? [st[@"chargeLowPct"] integerValue] : 40;
+    NSInteger highPct = st[@"chargeHighPct"] ? [st[@"chargeHighPct"] integerValue] : 80;
+    double maxTempC = st[@"chargeMaxTempC"] ? [st[@"chargeMaxTempC"] doubleValue] : 39.0;
+    lowPct = MAX(20, MIN(75, lowPct));
+    highPct = MAX(lowPct + 5, MIN(95, highPct));
+    maxTempC = MAX(35.0, MIN(45.0, maxTempC));
+
+    NSDictionary *tele = ReadBatteryTelemetry();
+    BOOL paused = [st[@"chargePausedByLimiter"] boolValue];
+    NSString *action = @"none";
+    NSString *method = @"";
+    NSString *err = nil;
+    BOOL opOk = YES;
+
+    if (forceRestore || !enabled) {
+        if (forceRestore || paused) {
+            opOk = JSSetChargerCharging(YES, &method, &err);
+            st[@"chargePausedByLimiter"] = @NO;
+            action = forceRestore ? @"restored_charging" : @"disabled_restored";
+        } else {
+            action = @"idle_disabled";
+        }
+    } else if ([tele[@"available"] boolValue]) {
+        NSInteger pct = [tele[@"batteryPct"] integerValue];
+        double tempC = [tele[@"tempC"] doubleValue];
+        if (tempC >= maxTempC) {
+            opOk = JSSetChargerCharging(NO, &method, &err);
+            st[@"chargePausedByLimiter"] = @(opOk);
+            action = [NSString stringWithFormat:@"paused_thermal (%.1fC >= %.1fC)", tempC, maxTempC];
+        } else if (pct >= highPct) {
+            opOk = JSSetChargerCharging(NO, &method, &err);
+            st[@"chargePausedByLimiter"] = @(opOk);
+            action = [NSString stringWithFormat:@"paused_high (%ld%% >= %ld%%)", (long)pct, (long)highPct];
+        } else if (pct <= lowPct && tempC <= (maxTempC - 2.0)) {
+            opOk = JSSetChargerCharging(YES, &method, &err);
+            st[@"chargePausedByLimiter"] = @NO;
+            action = [NSString stringWithFormat:@"resumed_low (%ld%% <= %ld%%)", (long)pct, (long)lowPct];
+        } else {
+            action = [NSString stringWithFormat:@"hold (%ld%%, %.1fC)", (long)pct, tempC];
+        }
+    } else {
+        opOk = NO;
+        err = tele[@"error"] ?: @"Không đọc được cảm biến pin";
+        action = @"telemetry_unavailable";
+    }
+
+    st[@"lastChargeTickUtc"] = NowIsoUtc();
+    st[@"lastChargeAction"] = err ? [NSString stringWithFormat:@"%@ (%@)", action, err] : (method.length ? [NSString stringWithFormat:@"%@ [%@]", action, method] : action);
+    SaveState(st);
+
+    NSDictionary *afterTele = ReadBatteryTelemetry();
+    return @{
+        @"ok": @(opOk),
+        @"telemetry": afterTele,
+        @"config": @{
+            @"enabled": @(enabled),
+            @"lowPct": @(lowPct),
+            @"highPct": @(highPct),
+            @"maxTempC": @(maxTempC),
+            @"pausedByLimiter": @([st[@"chargePausedByLimiter"] boolValue]),
+            @"deskModeEnabled": @([st[@"deskModeEnabled"] boolValue]),
+            @"daemonInstalled": @([[NSFileManager defaultManager] fileExistsAtPath:kChargeDaemonPlistPath]),
+            @"lastTickUtc": st[@"lastChargeTickUtc"] ?: @"",
+            @"lastAction": st[@"lastChargeAction"] ?: @""
+        },
+        @"error": err ?: [NSNull null]
+    };
+}
+
+static NSDictionary *ApplyDeskMode(BOOL enable) {
+    NSMutableDictionary *st = [LoadState() mutableCopy];
+    st[@"deskModeEnabled"] = @(enable);
+
+    if (enable) {
+        st[@"chargeLimiterEnabled"] = @YES;
+        if (!st[@"chargeLowPct"]) st[@"chargeLowPct"] = @40;
+        if (!st[@"chargeHighPct"]) st[@"chargeHighPct"] = @80;
+        if (!st[@"chargeMaxTempC"]) st[@"chargeMaxTempC"] = @39;
+        SaveState(st);
+
+        SetChargeDaemonLoaded(YES);
+
+        for (size_t i = 0; i < kAllowedDaemonCount; i++) {
+            const JSDaemonSpec *spec = &kAllowedDaemons[i];
+            NSString *ident = [NSString stringWithUTF8String:spec->identifier];
+            if (spec->heatRisk) {
+                if (DaemonDisabledPathForId(ident)) SetDaemonEnabled(spec, YES, NULL);
+            } else if (spec->safeAutoDisable) {
+                if (DaemonActivePathForId(ident)) SetDaemonEnabled(spec, NO, NULL);
+            }
+        }
+
+        for (NSString *tKey in @[@"reduce_motion", @"reduce_transparency", @"disable_analytics", @"disable_handoff"]) {
+            if (!IsSysTweakEnabled(tKey)) SetSysTweakEnabled(tKey, YES, NULL);
+        }
+
+        ApplyJetsamBundleOverride(@"app.backthread.companion", 512, NULL);
+        return EvaluateChargeTick(NO);
+    } else {
+        st[@"chargeLimiterEnabled"] = @NO;
+        SaveState(st);
+        SetChargeDaemonLoaded(NO);
+        return EvaluateChargeTick(YES);
+    }
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         EnsureRootUid();
@@ -1089,6 +1336,62 @@ int main(int argc, const char *argv[]) {
             NSString *err = nil;
             BOOL ok = ApplyJetsamBundleOverride(bid, mb, &err);
             PrintJSONAndExit(ok ? @{@"ok": @YES, @"bundleId": bid, @"limitMB": @(mb)} : @{@"ok": @NO, @"error": err ?: @"Lỗi"}, ok ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"charge-status"]) {
+            NSMutableDictionary *st = [LoadState() mutableCopy];
+            NSInteger lowPct = st[@"chargeLowPct"] ? [st[@"chargeLowPct"] integerValue] : 40;
+            NSInteger highPct = st[@"chargeHighPct"] ? [st[@"chargeHighPct"] integerValue] : 80;
+            double maxTempC = st[@"chargeMaxTempC"] ? [st[@"chargeMaxTempC"] doubleValue] : 39.0;
+            PrintJSONAndExit(@{
+                @"ok": @YES,
+                @"telemetry": ReadBatteryTelemetry(),
+                @"config": @{
+                    @"enabled": @([st[@"chargeLimiterEnabled"] boolValue]),
+                    @"lowPct": @(lowPct),
+                    @"highPct": @(highPct),
+                    @"maxTempC": @(maxTempC),
+                    @"pausedByLimiter": @([st[@"chargePausedByLimiter"] boolValue]),
+                    @"deskModeEnabled": @([st[@"deskModeEnabled"] boolValue]),
+                    @"daemonInstalled": @([[NSFileManager defaultManager] fileExistsAtPath:kChargeDaemonPlistPath]),
+                    @"lastTickUtc": st[@"lastChargeTickUtc"] ?: @"",
+                    @"lastAction": st[@"lastChargeAction"] ?: @""
+                }
+            }, 0);
+        }
+        else if ([cmd isEqualToString:@"charge-config"] && argc >= 6) {
+            BOOL en = atoi(argv[2]) != 0;
+            NSInteger low = MAX(20, MIN(75, atoi(argv[3])));
+            NSInteger high = MAX(low + 5, MIN(95, atoi(argv[4])));
+            double maxTemp = MAX(35.0, MIN(45.0, atof(argv[5])));
+
+            NSMutableDictionary *st = [LoadState() mutableCopy];
+            st[@"chargeLimiterEnabled"] = @(en);
+            st[@"chargeLowPct"] = @(low);
+            st[@"chargeHighPct"] = @(high);
+            st[@"chargeMaxTempC"] = @(maxTemp);
+            SaveState(st);
+
+            SetChargeDaemonLoaded(en);
+            NSDictionary *res = EvaluateChargeTick(!en);
+            PrintJSONAndExit(res, [res[@"ok"] boolValue] ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"charge-tick"]) {
+            NSDictionary *res = EvaluateChargeTick(NO);
+            PrintJSONAndExit(res, [res[@"ok"] boolValue] ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"charge-restore"]) {
+            NSMutableDictionary *st = [LoadState() mutableCopy];
+            st[@"chargeLimiterEnabled"] = @NO;
+            st[@"deskModeEnabled"] = @NO;
+            SaveState(st);
+            SetChargeDaemonLoaded(NO);
+            NSDictionary *res = EvaluateChargeTick(YES);
+            PrintJSONAndExit(res, [res[@"ok"] boolValue] ? 0 : 1);
+        }
+        else if ([cmd isEqualToString:@"desk-mode"] && argc >= 3) {
+            BOOL en = atoi(argv[2]) != 0;
+            NSDictionary *res = ApplyDeskMode(en);
+            PrintJSONAndExit(res, [res[@"ok"] boolValue] ? 0 : 1);
         }
 
         PrintJSONAndExit(@{@"ok": @NO, @"error": @"unknown_command"}, 2);

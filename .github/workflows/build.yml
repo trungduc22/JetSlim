@@ -1,0 +1,111 @@
+name: JetSlim CI & Release
+
+on:
+  push:
+    branches: [ main, 'feat/**' ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout JetSlim
+        uses: actions/checkout@v4
+
+      - name: Cache & fetch iPhoneOS13.7.sdk for clean iOS 12+ rootful compatibility
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: .sdks/iPhoneOS13.7.sdk
+          key: theos-iphoneos13.7-sdk-v1
+
+      - name: Download iPhoneOS13.7.sdk on cache miss
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .sdks
+          curl -fsSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS13.7.sdk.tar.xz" -o /tmp/sdk13.7.tar.xz
+          tar -xf /tmp/sdk13.7.tar.xz -C .sdks
+
+      - name: Compile JetSlim & jetslim_helper (arm64, minos 12.0) and package .deb
+        run: |
+          set -euo pipefail
+          SDK_PATH="$PWD/.sdks/iPhoneOS13.7.sdk"
+          if [ ! -d "$SDK_PATH" ]; then
+            echo "Missing iPhoneOS13.7.sdk" >&2
+            exit 1
+          fi
+
+          mkdir -p build/JetSlim.app build/obj dist
+          CFLAGS="-arch arm64 -isysroot $SDK_PATH -miphoneos-version-min=12.0 -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks"
+
+          APP_OBJS=""
+          for f in App/*.m; do
+            out="build/obj/$(basename "$f").o"
+            xcrun clang $CFLAGS -c "$f" -o "$out"
+            APP_OBJS="$APP_OBJS $out"
+          done
+
+          xcrun clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=12.0 \
+            -Wl,-no_fixup_chains $APP_OBJS \
+            -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
+            -o build/JetSlim.app/JetSlim
+
+          xcrun clang $CFLAGS -c Helper/jetslim_helper.m -o build/obj/jetslim_helper.o
+          xcrun clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=12.0 \
+            -Wl,-no_fixup_chains build/obj/jetslim_helper.o \
+            -framework Foundation \
+            -o build/JetSlim.app/jetslim_helper
+
+          cp Resources/Info.plist build/JetSlim.app/
+          cp Resources/AppIcon*.png build/JetSlim.app/
+
+          for bin in build/JetSlim.app/JetSlim build/JetSlim.app/jetslim_helper; do
+            if ! otool -l "$bin" | grep -q "LC_VERSION_MIN_IPHONEOS"; then
+              if command -v vtool >/dev/null 2>&1; then
+                vtool -set-version-min iphoneos 12.0 13.7 -replace -output "$bin.vtool" "$bin"
+                mv "$bin.vtool" "$bin"
+              fi
+            fi
+          done
+
+          chmod 0755 build/JetSlim.app/JetSlim build/JetSlim.app/jetslim_helper
+          codesign --force --sign - --entitlements Resources/helper-entitlements.plist build/JetSlim.app/jetslim_helper
+          codesign --force --sign - --entitlements Resources/entitlements.plist build/JetSlim.app
+          codesign -v --strict build/JetSlim.app
+
+          echo "=== Verified Mach-O load commands (JetSlim) ==="
+          otool -l build/JetSlim.app/JetSlim | grep -A 4 -E 'LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION|LC_CODE_SIGNATURE' || true
+          echo "=== Verified Mach-O load commands (jetslim_helper) ==="
+          otool -l build/JetSlim.app/jetslim_helper | grep -A 4 -E 'LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION|LC_CODE_SIGNATURE' || true
+
+          python3 scripts/package_jetslim.py \
+            --app-dir build/JetSlim.app \
+            --control control \
+            --daemon-plist Resources/com.lopitan.jetslim.chargelimiter.plist \
+            --out-dir dist \
+            --version 1.2.0
+
+          (cd dist && shasum -a 256 JetSlim-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: JetSlim-1.2.0-iOS-packages
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "JetSlim ${{ github.ref_name }} (iOS 12+ Rootful)"
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*

@@ -77,6 +77,8 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
             sfName = selected ? @"gauge.high" : @"gauge";
         } else if ([name isEqualToString:@"sys"]) {
             sfName = selected ? @"gearshape.fill" : @"gearshape";
+        } else if ([name isEqualToString:@"battery"]) {
+            sfName = selected ? @"battery.100.bolt" : @"battery.100";
         }
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:(selected ? UIImageSymbolWeightSemibold : UIImageSymbolWeightRegular)];
         UIImage *sf = [UIImage systemImageNamed:sfName withConfiguration:cfg];
@@ -139,6 +141,14 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
                 CGContextAddLineToPoint(c, center.x + cos(a) * (outerR + 2.6), center.y + sin(a) * (outerR + 2.6));
             }
             CGContextStrokePath(c);
+        } else if ([name isEqualToString:@"battery"]) {
+            UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(2.5, 6.5, 17.5, 12.0) cornerRadius:2.4];
+            body.lineWidth = lw;
+            [body stroke];
+            UIBezierPath *tip = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(20.5, 10.0, 2.0, 5.0) cornerRadius:0.8];
+            [tip fill];
+            UIBezierPath *fill = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(4.8, 8.8, selected ? 12.9 : 9.5, 7.4) cornerRadius:1.1];
+            [fill fill];
         } else {
             UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(12.5, 14.5) radius:9.0 startAngle:(CGFloat)(M_PI * 0.85) endAngle:(CGFloat)(M_PI * 2.15) clockwise:YES];
             arc.lineWidth = selected ? 2.2 : lw;
